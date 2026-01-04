@@ -68,12 +68,34 @@ export default function AuthGate({ children }: Props) {
   const confirmRef = useRef<TextInput | null>(null);
   const checkedWalletRef = useRef(false);
 
+  // ---- refs to prevent double-unlock caused by AppState "inactive" ----
+  const authInFlightRef = useRef(false);
+  const inactiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockedRef = useRef(locked);
+  useEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
+
   const canSubmitSetup = useMemo(() => pin.length >= 4 && pin === pin2, [pin, pin2]);
   const canSubmitVerify = useMemo(() => pin.length >= 4, [pin]);
 
-  // ✅ Are we currently on the wallet setup route?
-  // Expo Router segments for "/wallet-setup" usually look like ["wallet-setup"]
+  // Are we currently on the wallet setup route?
   const isOnWalletSetup = segments?.[0] === "wallet-setup";
+
+  function clearInactiveTimer() {
+    if (inactiveTimerRef.current) {
+      clearTimeout(inactiveTimerRef.current);
+      inactiveTimerRef.current = null;
+    }
+  }
+
+  function hardLockNow() {
+    setLocked(true);
+    setWalletReady(false);
+    checkedWalletRef.current = false;
+    setPin("");
+    setPin2("");
+  }
 
   useEffect(() => {
     let sub: any;
@@ -89,7 +111,7 @@ export default function AuthGate({ children }: Props) {
         const enrolled = await LocalAuthentication.isEnrolledAsync();
         setBiometricAvail(Boolean(hasHardware && enrolled));
 
-        // Try biometric first if possible
+        // Try biometric first if possible (only if locked)
         if (stored && hasHardware && enrolled) {
           const ok = await promptBiometric();
           if (ok) setLocked(false);
@@ -101,40 +123,57 @@ export default function AuthGate({ children }: Props) {
       }
     })();
 
-    // Lock when app goes background -> active
+    // AppState handling:
+    // - DO NOT lock immediately on "inactive" (biometric prompts often trigger it)
+    // - Lock on "background" (real background)
+    // - Debounce "inactive" into a lock only if it persists and no auth is in-flight
     sub = AppState.addEventListener("change", async (next: AppStateStatus) => {
-      if (next === "background" || next === "inactive") {
-        setLocked(true);
-        setWalletReady(false);
-        checkedWalletRef.current = false;
-        setPin("");
-        setPin2("");
+      if (next === "background") {
+        clearInactiveTimer();
+        // If auth UI momentarily backgrounds (rare), don't immediately re-lock mid-auth.
+        if (!authInFlightRef.current) {
+          hardLockNow();
+        }
+        return;
+      }
+
+      if (next === "inactive") {
+        clearInactiveTimer();
+        inactiveTimerRef.current = setTimeout(() => {
+          // Only lock if we're still not actively authenticating
+          if (!authInFlightRef.current) hardLockNow();
+        }, 600);
+        return;
       }
 
       if (next === "active") {
+        clearInactiveTimer();
+
         const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
         setPinMode(stored ? "verify" : "setup");
 
-        // auto-prompt biometrics on re-open
-        if (stored) {
+        // Only auto-prompt biometrics if we are currently locked.
+        // This prevents a second prompt right after a successful unlock.
+        if (stored && lockedRef.current) {
           const hasHardware = await LocalAuthentication.hasHardwareAsync();
           const enrolled = await LocalAuthentication.isEnrolledAsync();
           setBiometricAvail(Boolean(hasHardware && enrolled));
+
           if (hasHardware && enrolled) {
             const ok = await promptBiometric();
-            if (ok) {
-              setLocked(false);
-              // walletReady will be set by the wallet check effect below
-            }
+            if (ok) setLocked(false);
           }
         }
       }
     });
 
-    return () => sub?.remove?.();
+    return () => {
+      clearInactiveTimer();
+      sub?.remove?.();
+    };
   }, []);
 
-  // ✅ After unlock, enforce “wallet setup” (import/create) once
+  // After unlock, enforce wallet setup once
   useEffect(() => {
     if (booting || locked) return;
 
@@ -146,7 +185,6 @@ export default function AuthGate({ children }: Props) {
         const m = await SecureStore.getItemAsync(MNEMONIC_KEY);
         if (!m) {
           setWalletReady(false);
-          // IMPORTANT: route to wallet-setup so user can create/import
           router.replace("/wallet-setup");
           return;
         }
@@ -160,6 +198,7 @@ export default function AuthGate({ children }: Props) {
 
   async function promptBiometric() {
     try {
+      authInFlightRef.current = true;
       const r = await LocalAuthentication.authenticateAsync({
         promptMessage: "Unlock wallet",
         fallbackLabel: "Use PIN",
@@ -169,6 +208,11 @@ export default function AuthGate({ children }: Props) {
       return !!r.success;
     } catch {
       return false;
+    } finally {
+      // Give AppState a beat to settle back to "active" before we allow lock logic again
+      setTimeout(() => {
+        authInFlightRef.current = false;
+      }, 250);
     }
   }
 
@@ -247,9 +291,7 @@ export default function AuthGate({ children }: Props) {
     );
   }
 
-  // ✅ Key change:
-  // If unlocked but wallet isn't ready, we only block the UI when we are NOT already on wallet-setup.
-  // This allows first-run users to proceed to create/import after setting a PIN.
+  // If unlocked but wallet isn't ready, only block when not already on wallet-setup
   if (!locked && !walletReady && !isOnWalletSetup) {
     return (
       <View style={styles.boot}>
