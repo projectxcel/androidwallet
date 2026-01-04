@@ -14,9 +14,9 @@
     },
 
     "updates": {
-     "checkAutomatically": "ON_ERROR_RECOVERY",
-     "fallbackToCacheTimeout": 0
-    }
+      "checkAutomatically": "ON_ERROR_RECOVERY",
+      "fallbackToCacheTimeout": 0
+    },
 
     "ios": {
       "supportsTablet": true,
