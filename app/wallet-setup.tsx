@@ -1,5 +1,5 @@
 // app/wallet-setup.tsx
-import React, { useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   SafeAreaView,
   View,
@@ -60,16 +60,25 @@ const EVM_PATH = "m/44'/60'/0'/0/0";
 function hash160(bytes: Uint8Array) {
   return ripemd160(sha256(bytes));
 }
+
 function pubkeyToXclBech32(pubkeyCompressed: Uint8Array) {
   const program = hash160(pubkeyCompressed);
   const words = bech32.toWords(program);
   return bech32.encode(XCL_HRP, [0, ...words]);
 }
+
 function normalizeMnemonic(input: string) {
   return input
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+}
+
+// ✅ No Buffer needed
+function bytesToHex(bytes: Uint8Array) {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export default function WalletSetupScreen() {
@@ -82,7 +91,6 @@ export default function WalletSetupScreen() {
   const valid = useMemo(() => {
     if (mode !== "import") return false;
     const m = normalizeMnemonic(mnemonicInput);
-    // scure validateMnemonic checks checksum + words
     return m.split(" ").length === 12 && validateMnemonic(m, WORDLIST_EN);
   }, [mode, mnemonicInput]);
 
@@ -90,7 +98,7 @@ export default function WalletSetupScreen() {
     // Store single source of truth for both tabs
     await SecureStore.setItemAsync("xcl_mnemonic", mnemonic);
 
-    // Derive and store XCL address (your xcl.tsx already expects these keys)
+    // Derive and store XCL address
     const seed = mnemonicToSeedSync(mnemonic);
     const root = HDKey.fromMasterSeed(seed);
     const childXcl = root.derive(XCL_PATH);
@@ -102,15 +110,14 @@ export default function WalletSetupScreen() {
     await SecureStore.setItemAsync("xcl_address", xclAddr);
     await SecureStore.setItemAsync("xcl_path", XCL_PATH);
 
-    // Optional: derive EVM address (not required, but handy if you ever want it)
+    // Optional: derive EVM address (ChaosSnail / EVM)
     const childEvm = root.derive(EVM_PATH);
     if (childEvm.privateKey) {
-      const pkHex = "0x" + Buffer.from(childEvm.privateKey).toString("hex");
+      const pkHex = "0x" + bytesToHex(childEvm.privateKey);
       const evm = new ethers.Wallet(pkHex).address;
       await SecureStore.setItemAsync("chaos_evm_address", evm);
     }
 
-    // Done → go to tabs (adjust route if your tabs path differs)
     router.replace("/(tabs)/xcl");
   }
 
