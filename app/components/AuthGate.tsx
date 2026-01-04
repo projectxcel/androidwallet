@@ -49,6 +49,19 @@ async function hashPin(pin: string) {
   return sha256(`${salt}:${pin}`);
 }
 
+async function promptBiometric(): Promise<boolean> {
+  try {
+    const result = await LocalAuthentication.authenticateAsync({
+      promptMessage: "Authenticate to unlock wallet",
+      fallbackLabel: "Use PIN",
+      disableDeviceFallback: false,
+    });
+    return result.success;
+  } catch {
+    return false;
+  }
+}
+
 export default function AuthGate({ children }: Props) {
   const router = useRouter();
   const segments = useSegments();
@@ -68,10 +81,14 @@ export default function AuthGate({ children }: Props) {
   const confirmRef = useRef<TextInput | null>(null);
   const checkedWalletRef = useRef(false);
 
-  // ---- refs to prevent double-unlock caused by AppState "inactive" ----
+  // ---- refs to prevent double-unlock caused by AppState "inactive" + duplicates ----
   const authInFlightRef = useRef(false);
   const inactiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lockedRef = useRef(locked);
+
+  // NEW: Track last AppState to ignore duplicate "active" events (Android bug)
+  const lastAppState = useRef<AppStateStatus>(AppState.currentState);
+
   useEffect(() => {
     lockedRef.current = locked;
   }, [locked]);
@@ -97,6 +114,88 @@ export default function AuthGate({ children }: Props) {
     setPin2("");
   }
 
+  async function tryBiometricOnActive() {
+    if (authInFlightRef.current) return;
+    if (!lockedRef.current) return;
+    if (!biometricAvail) return;
+
+    authInFlightRef.current = true;
+    const ok = await promptBiometric();
+    authInFlightRef.current = false;
+
+    if (ok) {
+      setLocked(false);
+    }
+  }
+
+  async function handleSetupPin() {
+    if (!canSubmitSetup) return;
+    const hash = await hashPin(pin);
+    await SecureStore.setItemAsync(PIN_HASH_KEY, hash);
+    setPinMode("verify");
+    setLocked(false);
+  }
+
+  async function handleVerifyPin() {
+    if (!canSubmitVerify) return;
+    const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
+    const inputHash = await hashPin(pin);
+    if (stored === inputHash) {
+      setLocked(false);
+      setPin("");
+    } else {
+      Alert.alert("Wrong PIN", "Try again.");
+      setPin("");
+    }
+  }
+
+  async function resetPin() {
+    Alert.alert(
+      "Reset PIN?",
+      "This will delete your PIN and require setting a new one. Your wallet remains safe.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Reset",
+          style: "destructive",
+          onPress: async () => {
+            await SecureStore.deleteItemAsync(PIN_HASH_KEY);
+            await SecureStore.deleteItemAsync(PIN_SALT_KEY);
+            setPinMode("setup");
+            setPin("");
+            setPin2("");
+          },
+        },
+      ]
+    );
+  }
+
+  function handleAppStateChange(next: AppStateStatus) {
+    // Ignore duplicate events (common on Android when relaunching after kill)
+    if (next === lastAppState.current) return;
+    lastAppState.current = next;
+
+    if (next === "background") {
+      clearInactiveTimer();
+      hardLockNow();
+      return;
+    }
+
+    if (next === "inactive") {
+      clearInactiveTimer();
+      inactiveTimerRef.current = setTimeout(() => {
+        if (!lockedRef.current) hardLockNow();
+      }, 500);
+      return;
+    }
+
+    // "active"
+    clearInactiveTimer();
+    if (lockedRef.current) {
+      tryBiometricOnActive();
+    }
+  }
+
   useEffect(() => {
     let sub: any;
 
@@ -111,7 +210,7 @@ export default function AuthGate({ children }: Props) {
         const enrolled = await LocalAuthentication.isEnrolledAsync();
         setBiometricAvail(Boolean(hasHardware && enrolled));
 
-        // Try biometric first if possible (only if locked)
+        // Initial biometric attempt only if PIN exists and biometrics available
         if (stored && hasHardware && enrolled) {
           const ok = await promptBiometric();
           if (ok) setLocked(false);
@@ -123,282 +222,132 @@ export default function AuthGate({ children }: Props) {
       }
     })();
 
-    // AppState handling:
-    // - DO NOT lock immediately on "inactive" (biometric prompts often trigger it)
-    // - Lock on "background" (real background)
-    // - Debounce "inactive" into a lock only if it persists and no auth is in-flight
-    sub = AppState.addEventListener("change", async (next: AppStateStatus) => {
-      if (next === "background") {
-        clearInactiveTimer();
-        // If auth UI momentarily backgrounds (rare), don't immediately re-lock mid-auth.
-        if (!authInFlightRef.current) {
-          hardLockNow();
-        }
-        return;
-      }
-
-      if (next === "inactive") {
-        clearInactiveTimer();
-        inactiveTimerRef.current = setTimeout(() => {
-          // Only lock if we're still not actively authenticating
-          if (!authInFlightRef.current) hardLockNow();
-        }, 600);
-        return;
-      }
-
-      if (next === "active") {
-        clearInactiveTimer();
-
-        const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
-        setPinMode(stored ? "verify" : "setup");
-
-        // Only auto-prompt biometrics if we are currently locked.
-        // This prevents a second prompt right after a successful unlock.
-        if (stored && lockedRef.current) {
-          const hasHardware = await LocalAuthentication.hasHardwareAsync();
-          const enrolled = await LocalAuthentication.isEnrolledAsync();
-          setBiometricAvail(Boolean(hasHardware && enrolled));
-
-          if (hasHardware && enrolled) {
-            const ok = await promptBiometric();
-            if (ok) setLocked(false);
-          }
-        }
-      }
-    });
+    sub = AppState.addEventListener("change", handleAppStateChange);
 
     return () => {
+      sub?.remove();
       clearInactiveTimer();
-      sub?.remove?.();
     };
   }, []);
 
-  // After unlock, enforce wallet setup once
+  // Check wallet existence after unlock (only once)
   useEffect(() => {
-    if (booting || locked) return;
-
-    if (checkedWalletRef.current) return;
-    checkedWalletRef.current = true;
-
-    (async () => {
-      try {
-        const m = await SecureStore.getItemAsync(MNEMONIC_KEY);
-        if (!m) {
-          setWalletReady(false);
+    if (!locked && !checkedWalletRef.current && !isOnWalletSetup) {
+      checkedWalletRef.current = true;
+      (async () => {
+        const mnemonic = await SecureStore.getItemAsync(MNEMONIC_KEY);
+        if (!mnemonic) {
           router.replace("/wallet-setup");
-          return;
+        } else {
+          setWalletReady(true);
         }
-        setWalletReady(true);
-      } catch {
-        setWalletReady(false);
-        router.replace("/wallet-setup");
-      }
-    })();
-  }, [booting, locked, router]);
-
-  async function promptBiometric() {
-    try {
-      authInFlightRef.current = true;
-      const r = await LocalAuthentication.authenticateAsync({
-        promptMessage: "Unlock wallet",
-        fallbackLabel: "Use PIN",
-        cancelLabel: "Cancel",
-        disableDeviceFallback: false,
-      });
-      return !!r.success;
-    } catch {
-      return false;
-    } finally {
-      // Give AppState a beat to settle back to "active" before we allow lock logic again
-      setTimeout(() => {
-        authInFlightRef.current = false;
-      }, 250);
+      })();
     }
-  }
-
-  async function handleSetupPin() {
-    try {
-      if (!canSubmitSetup) return;
-
-      const h = await hashPin(pin);
-      await SecureStore.setItemAsync(PIN_HASH_KEY, h);
-
-      setLocked(false);
-      setWalletReady(false);
-      checkedWalletRef.current = false;
-
-      setPin("");
-      setPin2("");
-      Keyboard.dismiss();
-      Alert.alert("PIN set ✅", "Your wallet will require biometrics or this PIN to open.");
-    } catch (e: any) {
-      Alert.alert("Error", e?.message || "Failed to set PIN");
-    }
-  }
-
-  async function handleVerifyPin() {
-    try {
-      if (!canSubmitVerify) return;
-
-      const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
-      if (!stored) {
-        setPinMode("setup");
-        return;
-      }
-
-      const h = await hashPin(pin);
-      if (h !== stored) return Alert.alert("Wrong PIN", "Try again.");
-
-      setLocked(false);
-      setWalletReady(false);
-      checkedWalletRef.current = false;
-
-      setPin("");
-      setPin2("");
-      Keyboard.dismiss();
-    } catch (e: any) {
-      Alert.alert("Error", e?.message || "Failed to verify PIN");
-    }
-  }
-
-  async function resetPin() {
-    Alert.alert("Reset PIN?", "This removes the PIN on this device. You will need to set a new one.", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Reset",
-        style: "destructive",
-        onPress: async () => {
-          await SecureStore.deleteItemAsync(PIN_HASH_KEY);
-          await SecureStore.deleteItemAsync(PIN_SALT_KEY);
-          setPinMode("setup");
-          setLocked(true);
-
-          setWalletReady(false);
-          checkedWalletRef.current = false;
-
-          setPin("");
-          setPin2("");
-        },
-      },
-    ]);
-  }
+  }, [locked, router, isOnWalletSetup]);
 
   if (booting) {
     return (
       <View style={styles.boot}>
-        <Text style={styles.bootText}>Securing wallet…</Text>
+        <Text style={styles.bootText}>Loading…</Text>
       </View>
     );
   }
 
-  // If unlocked but wallet isn't ready, only block when not already on wallet-setup
-  if (!locked && !walletReady && !isOnWalletSetup) {
+  if (locked) {
     return (
-      <View style={styles.boot}>
-        <Text style={styles.bootText}>Loading wallet…</Text>
-      </View>
-    );
-  }
+      <KeyboardAvoidingView
+        style={styles.root}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+          <ScrollView contentContainerStyle={styles.rootContent}>
+            <Text style={styles.title}>Welcome Back</Text>
+            <Text style={styles.sub}>Unlock your wallet</Text>
 
-  // If unlocked and walletReady (or we're on wallet setup), show the app routes
-  if (!locked && (walletReady || isOnWalletSetup)) return <>{children}</>;
-
-  const keyboardOffset = Platform.select({ ios: 80, android: 0, default: 0 });
-
-  return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={keyboardOffset}
-    >
-      <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-        <ScrollView
-          contentContainerStyle={styles.rootContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <Text style={styles.title}>🔒 Unlock</Text>
-          <Text style={styles.sub}>
-            {pinMode === "setup"
-              ? "Set a PIN (required). Biometrics will be used automatically when available."
-              : "Use biometrics or enter your PIN."}
-          </Text>
-
-          {pinMode === "verify" && biometricAvail && (
-            <Pressable style={styles.btnPrimary} onPress={async () => setLocked(!(await promptBiometric()))}>
-              <Text style={styles.btnText}>
-                {Platform.OS === "ios" ? "Use Face ID / Touch ID" : "Use Fingerprint / Face"}
-              </Text>
-            </Pressable>
-          )}
-
-          <View style={styles.card}>
-            <Text style={styles.label}>{pinMode === "setup" ? "Create PIN" : "PIN"}</Text>
-
-            <TextInput
-              style={styles.input}
-              value={pin}
-              onChangeText={setPin}
-              keyboardType="number-pad"
-              placeholder="••••"
-              placeholderTextColor="#7c7c96"
-              secureTextEntry
-              maxLength={12}
-              returnKeyType={pinMode === "setup" ? "next" : "done"}
-              onSubmitEditing={() => {
-                if (pinMode === "setup") confirmRef.current?.focus();
-                else handleVerifyPin();
-              }}
-              blurOnSubmit={pinMode !== "setup"}
-            />
-
-            {pinMode === "setup" && (
-              <>
-                <Text style={[styles.label, { marginTop: 10 }]}>Confirm PIN</Text>
-                <TextInput
-                  ref={(r) => (confirmRef.current = r)}
-                  style={styles.input}
-                  value={pin2}
-                  onChangeText={setPin2}
-                  keyboardType="number-pad"
-                  placeholder="••••"
-                  placeholderTextColor="#7c7c96"
-                  secureTextEntry
-                  maxLength={12}
-                  returnKeyType="done"
-                  onSubmitEditing={handleSetupPin}
-                />
-              </>
+            {biometricAvail && pinMode === "verify" && (
+              <Pressable style={styles.btnPrimary} onPress={() => tryBiometricOnActive()}>
+                <Text style={styles.btnText}>
+                  {Platform.OS === "ios" ? "Use Face ID / Touch ID" : "Use Fingerprint / Face"}
+                </Text>
+              </Pressable>
             )}
 
-            <View style={{ flexDirection: "row", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-              {pinMode === "setup" ? (
-                <Pressable style={[styles.btnPrimary, !canSubmitSetup && styles.btnDisabled]} onPress={handleSetupPin}>
-                  <Text style={styles.btnText}>Set PIN</Text>
-                </Pressable>
-              ) : (
-                <Pressable style={[styles.btnPrimary, !canSubmitVerify && styles.btnDisabled]} onPress={handleVerifyPin}>
-                  <Text style={styles.btnText}>Unlock</Text>
-                </Pressable>
+            <View style={styles.card}>
+              <Text style={styles.label}>{pinMode === "setup" ? "Create PIN" : "PIN"}</Text>
+
+              <TextInput
+                style={styles.input}
+                value={pin}
+                onChangeText={setPin}
+                keyboardType="number-pad"
+                placeholder="••••"
+                placeholderTextColor="#7c7c96"
+                secureTextEntry
+                maxLength={12}
+                returnKeyType={pinMode === "setup" ? "next" : "done"}
+                onSubmitEditing={() => {
+                  if (pinMode === "setup") confirmRef.current?.focus();
+                  else handleVerifyPin();
+                }}
+                blurOnSubmit={pinMode !== "setup"}
+              />
+
+              {pinMode === "setup" && (
+                <>
+                  <Text style={[styles.label, { marginTop: 10 }]}>Confirm PIN</Text>
+                  <TextInput
+                    ref={(r) => (confirmRef.current = r)}
+                    style={styles.input}
+                    value={pin2}
+                    onChangeText={setPin2}
+                    keyboardType="number-pad"
+                    placeholder="••••"
+                    placeholderTextColor="#7c7c96"
+                    secureTextEntry
+                    maxLength={12}
+                    returnKeyType="done"
+                    onSubmitEditing={handleSetupPin}
+                  />
+                </>
               )}
 
-              {pinMode === "verify" && (
-                <Pressable style={styles.btn} onPress={resetPin}>
-                  <Text style={styles.btnText}>Reset PIN</Text>
-                </Pressable>
-              )}
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
+                {pinMode === "setup" ? (
+                  <Pressable style={[styles.btnPrimary, !canSubmitSetup && styles.btnDisabled]} onPress={handleSetupPin}>
+                    <Text style={styles.btnText}>Set PIN</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable style={[styles.btnPrimary, !canSubmitVerify && styles.btnDisabled]} onPress={handleVerifyPin}>
+                    <Text style={styles.btnText}>Unlock</Text>
+                  </Pressable>
+                )}
 
-              <Pressable style={styles.btn} onPress={() => Keyboard.dismiss()}>
-                <Text style={styles.btnText}>Hide Keyboard</Text>
-              </Pressable>
+                {pinMode === "verify" && (
+                  <Pressable style={styles.btn} onPress={resetPin}>
+                    <Text style={styles.btnText}>Reset PIN</Text>
+                  </Pressable>
+                )}
+
+                <Pressable style={styles.btn} onPress={() => Keyboard.dismiss()}>
+                  <Text style={styles.btnText}>Hide Keyboard</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
 
-          <View style={{ height: 40 }} />
-        </ScrollView>
-      </TouchableWithoutFeedback>
-    </KeyboardAvoidingView>
-  );
+            <View style={{ height: 40 }} />
+          </ScrollView>
+        </TouchableWithoutFeedback>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  // Unlocked + wallet ready
+  if (walletReady || isOnWalletSetup) {
+    return <>{children}</>;
+  }
+
+  // Unlocked but no wallet → should redirect (safety)
+  return null;
 }
 
 const styles = StyleSheet.create({
