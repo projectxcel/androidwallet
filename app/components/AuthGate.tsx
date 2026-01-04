@@ -18,7 +18,7 @@ import {
 import * as SecureStore from "expo-secure-store";
 import * as LocalAuthentication from "expo-local-authentication";
 import * as ExpoCrypto from "expo-crypto";
-import { useRouter } from "expo-router";
+import { useRouter, useSegments } from "expo-router";
 
 type Props = { children: React.ReactNode };
 
@@ -51,6 +51,7 @@ async function hashPin(pin: string) {
 
 export default function AuthGate({ children }: Props) {
   const router = useRouter();
+  const segments = useSegments();
 
   const [locked, setLocked] = useState(true);
   const [booting, setBooting] = useState(true);
@@ -69,6 +70,10 @@ export default function AuthGate({ children }: Props) {
 
   const canSubmitSetup = useMemo(() => pin.length >= 4 && pin === pin2, [pin, pin2]);
   const canSubmitVerify = useMemo(() => pin.length >= 4, [pin]);
+
+  // ✅ Are we currently on the wallet setup route?
+  // Expo Router segments for "/wallet-setup" usually look like ["wallet-setup"]
+  const isOnWalletSetup = segments?.[0] === "wallet-setup";
 
   useEffect(() => {
     let sub: any;
@@ -105,6 +110,7 @@ export default function AuthGate({ children }: Props) {
         setPin("");
         setPin2("");
       }
+
       if (next === "active") {
         const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
         setPinMode(stored ? "verify" : "setup");
@@ -139,14 +145,13 @@ export default function AuthGate({ children }: Props) {
       try {
         const m = await SecureStore.getItemAsync(MNEMONIC_KEY);
         if (!m) {
-          // No wallet yet → go to setup screen (outside tabs)
           setWalletReady(false);
+          // IMPORTANT: route to wallet-setup so user can create/import
           router.replace("/wallet-setup");
           return;
         }
         setWalletReady(true);
       } catch {
-        // If SecureStore throws, safest is to send to setup
         setWalletReady(false);
         router.replace("/wallet-setup");
       }
@@ -242,8 +247,10 @@ export default function AuthGate({ children }: Props) {
     );
   }
 
-  // Unlocked but wallet still being checked / routed
-  if (!locked && !walletReady) {
+  // ✅ Key change:
+  // If unlocked but wallet isn't ready, we only block the UI when we are NOT already on wallet-setup.
+  // This allows first-run users to proceed to create/import after setting a PIN.
+  if (!locked && !walletReady && !isOnWalletSetup) {
     return (
       <View style={styles.boot}>
         <Text style={styles.bootText}>Loading wallet…</Text>
@@ -251,7 +258,8 @@ export default function AuthGate({ children }: Props) {
     );
   }
 
-  if (!locked && walletReady) return <>{children}</>;
+  // If unlocked and walletReady (or we're on wallet setup), show the app routes
+  if (!locked && (walletReady || isOnWalletSetup)) return <>{children}</>;
 
   const keyboardOffset = Platform.select({ ios: 80, android: 0, default: 0 });
 
