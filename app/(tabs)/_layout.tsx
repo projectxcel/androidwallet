@@ -3,6 +3,7 @@ import React from "react";
 import { View, Text } from "react-native";
 import { Tabs } from "expo-router";
 
+// TabButton defined outside the layout component
 function TabButton({
   emoji,
   label,
@@ -61,9 +62,6 @@ export default function TabsLayout() {
         tabBarShowLabel: false,
       }}
     >
-      <Tabs.Screen name="index" options={{ href: null }} />
-      <Tabs.Screen name="explore" options={{ href: null }} />
-
       <Tabs.Screen
         name="xcl"
         options={{
