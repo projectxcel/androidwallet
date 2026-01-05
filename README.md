@@ -1,70 +1,90 @@
 📱 XCL Wallet (Android)
 
 XCL Wallet is a non-custodial mobile wallet for the Project XCL blockchain and the ChaosSnail ecosystem.
-It allows users to securely create or import a wallet, view balances, interact with supported dApps, and manage keys locally on their device.
+
+It allows users to securely create or import a wallet, view balances, interact with supported dApps, and manage cryptographic keys locally on their device.
 
 This repository provides the Android APK build for testing and community use.
 
 🚀 Features
-
 🔐 Secure PIN + Biometric Lock
 
-Device-level security using PIN and optional biometrics
+Device-level security using a PIN
+
+Optional biometric authentication (Face ID / Fingerprint, if supported)
 
 🧠 Non-Custodial Wallet
 
-Recovery phrase (12 words) stored securely on-device
+12-word recovery phrase stored securely on-device
 
-Keys never leave the device
+Private keys never leave the device
+
+No cloud storage, no custodial services
 
 🪙 XCL Wallet Support
 
 Native XCL address derivation (Bech32)
 
-Balance display and QR receive support
+Balance display
+
+QR code support for receiving funds
 
 🐌 ChaosSnail / EVM Compatibility
 
-Optional EVM address derivation for ChaosSnail chain
+Optional EVM address derivation for the ChaosSnail chain
+
+Designed to support ChaosSnail ecosystem interactions
 
 🌐 Built-in Web3 Browser
 
-dApp interaction via injected provider
+dApp interaction via injected Web3 provider
+
+Designed for trusted, compatible dApps
 
 📷 QR Code Scanning
 
-Easily scan addresses and transactions
+Scan addresses and transactions quickly and securely
 
-🧩 Expo + React Native
+🧩 Built with Expo + React Native
 
-Built using Expo SDK 54 and Expo Router
+Expo SDK 54
+
+Expo Router navigation
+
+EAS Build system
 
 📦 Download (Android APK)
-🔽 Latest Build
+🔽 Latest Release (Recommended)
 
-Download the latest Android APK from Expo:
+Download the latest Android APK from GitHub Releases:
 
-👉 APK Download Link:
-https://expo.dev/accounts/projectxcldev/projects/xcl-wallet/builds/f445ea5c-9194-4956-8c8a-ae6878db86b1
+👉 GitHub Release – APK Download
 
-⚠️ This APK is not distributed through the Google Play Store.
-Android will warn you about installing apps from unknown sources — this is expected.
+[https://github.com/<your-org-or-username>/<repo-name>/releases](https://github.com/projectxcel/androidwallet/releases/tag/v1.0.0-beta)
+
+
+⚠️ Important
+
+This app is not distributed through the Google Play Store
+
+Android will warn you about installing apps from unknown sources — this is expected
 
 📲 How to Install a Custom APK (Android)
 
 Download the APK
 
-Open the link above on your Android device
+Open one of the links above on your Android device
 
 Download the .apk file
 
 Allow Unknown Apps
 
-When prompted, allow your browser (Chrome / Files) to install unknown apps
+When prompted, allow your browser or file manager to install unknown apps
 
-Or manually enable it:
+Or enable manually:
 
 Settings → Security → Install unknown apps
+
 
 Install
 
@@ -74,7 +94,7 @@ Confirm installation
 
 Launch XCL Wallet
 
-Look for XCL Wallet on your home screen
+Find XCL Wallet on your home screen
 
 Open the app
 
@@ -82,30 +102,32 @@ Open the app
 
 On first launch:
 
-Set a PIN
+1️⃣ Set a PIN
 
-Required for wallet access
+Required to access the wallet
 
-Biometrics will be offered if available
+Biometrics will be offered if available on your device
 
-Create or Import a Wallet
+2️⃣ Create or Import a Wallet
 
 Create a new 12-word recovery phrase
 OR
 
-Import an existing 12-word phrase
+Import an existing 12-word recovery phrase
 
-Back Up Your Recovery Phrase
+3️⃣ Back Up Your Recovery Phrase
 
-This is the only way to recover your wallet
+This phrase is the only way to recover your wallet
 
 Anyone with this phrase can access your funds
+
+Store it offline and securely
 
 🔐 Security Model
 
 🔑 Recovery phrase stored using Expo SecureStore
 
-🔒 PIN is hashed with a per-device salt
+🔒 PIN hashed with a per-device salt
 
 🧬 Biometric authentication uses OS-level APIs
 
@@ -117,7 +139,7 @@ Anyone with this phrase can access your funds
 
 ⚠️ Important Notes
 
-This app is experimental / community-release
+Experimental / community release
 
 Not audited
 
@@ -147,13 +169,13 @@ iOS build distributed separately (TestFlight)
 
 Some advanced dApp permissions are intentionally restricted
 
-Wallet reset requires re-importing recovery phrase
+Wallet reset requires re-importing the recovery phrase
 
 🧑‍💻 Development & Source
 
 This APK was built from the official XCL Wallet source using Expo EAS.
 
-If you are a developer and want to build it yourself:
+To build locally:
 
 npm install
 npx expo prebuild
@@ -163,11 +185,11 @@ eas build -p android
 
 Project XCL: https://projectxcl.com
 
-Explorer: https://explorer.projectxcl.com
+XCL Explorer: https://explorer.projectxcl.com
 
 ChaosSnail Explorer: https://explorer.chaossnail.com
 
 🧠 Disclaimer
 
 This software is provided “as is”, without warranty of any kind.
-The authors are not responsible for loss of funds or device issues.
+The authors are not responsible for loss of funds, key compromise, or device issues.
