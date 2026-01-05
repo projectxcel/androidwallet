@@ -193,3 +193,17 @@ ChaosSnail Explorer: https://explorer.chaossnail.com
 
 This software is provided “as is”, without warranty of any kind.
 The authors are not responsible for loss of funds, key compromise, or device issues.
+
+
+<img width="260" alt="Screenshot_1767627110" src="https://github.com/user-attachments/assets/14a8288d-fd6a-45d9-889f-cdd3438c3753" />
+
+<img width="260" alt="Screenshot_1767627177" src="https://github.com/user-attachments/assets/73bd4a6e-6556-4604-b115-31db147daedc" />
+
+<img width="260" alt="Screenshot_1767627193" src="https://github.com/user-attachments/assets/4024bc67-876f-446a-8b01-139ceeaf1106" />
+
+<img width="260" alt="Screenshot_1767627203" src="https://github.com/user-attachments/assets/7334d989-4305-4fcc-8d94-ad5e070fcc40" />
+
+
+
+
+
