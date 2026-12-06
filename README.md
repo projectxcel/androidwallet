@@ -1,50 +1,61 @@
-# Welcome to your Expo app 👋
+# XCL Wallet (Android)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+XCL Wallet is a non-custodial mobile wallet for Project XCL and its EVM Layer 2, ChaosSnail.
+Your recovery phrase and keys are created and stored on your phone. They never leave it.
 
-## Get started
+This repository holds the full source code of the app, so anyone can check what it does.
 
-1. Install dependencies
+## Download
 
-   ```bash
-   npm install
-   ```
+Get the latest Android APK from [Releases](https://github.com/projectxcel/androidwallet/releases).
+The app is not on Google Play yet, so Android will ask you to allow installing apps from your browser or file manager.
 
-2. Start the app
+An iPhone version is planned.
 
-   ```bash
-   npx expo start
-   ```
+## Features
 
-In the output, you'll find options to open the app in a
+- **XCL wallet:** a native bech32 (`xcl1…`) address, balance, activity, and sending with a fee you choose.
+- **ChaosSnail:** an EVM address for the L2, CHAOS and token balances, and a built-in browser for dApps.
+- **Security:** a PIN plus optional fingerprint or face unlock. The 12-word recovery phrase is kept in the phone's secure storage.
+- **Safety tools:** links to the official faucet, pool, tip bot and transparency pages, and an address checker that tells you whether an address belongs to an official XCL wallet.
+- **QR codes:** scan addresses or show your own.
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+## How it works
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+| What | Where |
+|---|---|
+| Keys | Created on the device (BIP39 / BIP32). XCL uses path `m/84'/2'/0'/0/0`. |
+| XCL balance, coins to spend, broadcast | `https://bridgecall.projectxcl.com/v1/...` |
+| XCL activity | `https://explorer.projectxcl.com/ext/getaddress/...` |
+| ChaosSnail | `https://rpc.chaossnail.com` and `https://explorer.chaossnail.com` |
+| Address checker | `https://pay.projectxcl.com/api/verify/...` |
 
-## Get a fresh project
+Transactions are built and signed on the phone. Only the signed transaction is sent to the server.
+There is no analytics, tracking or cloud backup.
 
-When you're ready, run:
+## Build from source
 
 ```bash
-npm run reset-project
+npm install
+npx expo start            # development
+eas build -p android --profile preview      # APK
+eas build -p android --profile production   # Play Store bundle
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Requirements: Node 20+, an [Expo](https://expo.dev) account for EAS builds.
 
-## Learn more
+## Stay safe
 
-To learn more about developing your project with Expo, look at the following resources:
+- Back up your 12-word recovery phrase on paper. Anyone with it can take your funds.
+- No one from XCL will ever message you first or ask for your recovery phrase.
+- The only official tip bot is [@XCLTIPBOT](https://t.me/XCLTIPBOT). The official sites are projectxcl.com and its subdomains.
+- This is community software that has not been audited. Keep amounts small.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## Links
 
-## Join the community
+- Project XCL: https://projectxcl.com
+- XCL Explorer: https://explorer.projectxcl.com
+- ChaosSnail Explorer: https://explorer.chaossnail.com
+- Transparency and bounties: https://community.projectxcl.com
 
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Provided as is, without warranty of any kind.
