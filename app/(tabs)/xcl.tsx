@@ -36,6 +36,7 @@ import { bech32 } from "bech32";
 
 import ScanQrModal from "../components/ScanQrModal";
 import ConfirmTxModal from "../components/ConfirmTxModal";
+import XclHelpCard from "../components/XclHelpCard";
 
 // ---- @noble/secp256k1 hashing adapters (avoid crypto.subtle) ----
 const _secp: any = secp;
@@ -624,8 +625,6 @@ export default function XclTab() {
     setActivity([]);
     setActivityStatus("");
 
-    await apiPost("/v1/watch", { address: xclAddr });
-
     Alert.alert(
       "Wallet created ✅",
       "IMPORTANT: Back up your 12-word recovery phrase next. If you lose it, you lose the wallet."
@@ -674,7 +673,6 @@ export default function XclTab() {
 
     setLoading(true);
     try {
-      await apiPost("/v1/watch", { address: a });
       const r = await apiGet(`/v1/balance/${encodeURIComponent(a)}`);
       setBalance(r.balance);
       setUtxoCount(r.utxoCount);
@@ -958,7 +956,7 @@ export default function XclTab() {
     <SafeAreaView style={styles.root}>
       <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
         <Text style={styles.title}>XCL Wallet</Text>
-        <Text style={styles.sub}>Keys + receive + balance + activity</Text>
+        <Text style={styles.sub}>Your keys stay on this phone</Text>
 
         <View style={styles.card}>
           <Text style={styles.label}>Wallet</Text>
@@ -1116,6 +1114,8 @@ export default function XclTab() {
             !activityStatus && <Text style={styles.sub2}>—</Text>
           )}
         </View>
+
+        <XclHelpCard />
 
         <View style={styles.footer}>
           <Text style={styles.footerText}>Copyright 2026 ProjectExcelsior. All rights reserved</Text>
