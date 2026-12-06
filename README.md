@@ -48,12 +48,14 @@ Requirements: Node 20+, an [Expo](https://expo.dev) account for EAS builds.
 
 - Back up your 12-word recovery phrase on paper. Anyone with it can take your funds.
 - No one from XCL will ever message you first or ask for your recovery phrase.
-- The only official tip bot is [@XCLTIPBOT](https://t.me/XCLTIPBOT). The official sites are projectxcl.com and its subdomains.
+- Official accounts: Telegram group [t.me/projectxcl](https://t.me/projectxcl), team [@Projectxcldev](https://t.me/Projectxcldev), tip bot [@XCLTIPBOT](https://t.me/XCLTIPBOT), X [@ProjectXCL](https://x.com/ProjectXCL). The official sites are projectxcl.com and its subdomains.
 - This is community software that has not been audited. Keep amounts small.
 
 ## Links
 
 - Project XCL: https://projectxcl.com
+- Telegram: https://t.me/projectxcl
+- X: https://x.com/ProjectXCL
 - XCL Explorer: https://explorer.projectxcl.com
 - ChaosSnail Explorer: https://explorer.chaossnail.com
 - Transparency and bounties: https://community.projectxcl.com

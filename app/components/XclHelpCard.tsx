@@ -11,6 +11,7 @@ const LINKS: { label: string; note: string; url: string }[] = [
   { label: "Tip on Telegram", note: "Official bot: @XCLTIPBOT", url: "https://t.me/XCLTIPBOT" },
   { label: "Transparency & bounties", note: "Supply, reserves, community wallet", url: "https://community.projectxcl.com/" },
   { label: "Start here", note: "Guides for new users", url: "https://projectxcl.com/?page_id=138" },
+  { label: "Join the community", note: "Telegram: t.me/projectxcl", url: "https://t.me/projectxcl" },
 ];
 
 type Result = { kind: "ok" | "warn" | "err"; text: string } | null;
