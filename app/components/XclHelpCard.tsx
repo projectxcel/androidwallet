@@ -10,7 +10,7 @@ const LINKS: { label: string; note: string; url: string }[] = [
   { label: "Mine XCL", note: "Public pool, 0% fee", url: "https://pool.projectxcl.com/" },
   { label: "Tip on Telegram", note: "Official bot: @XCLTIPBOT", url: "https://t.me/XCLTIPBOT" },
   { label: "Transparency & bounties", note: "Supply, reserves, community wallet", url: "https://community.projectxcl.com/" },
-  { label: "Start here", note: "Guides for new users", url: "https://projectxcl.com/" },
+  { label: "Start here", note: "Guides for new users", url: "https://projectxcl.com/?page_id=138" },
 ];
 
 type Result = { kind: "ok" | "warn" | "err"; text: string } | null;
