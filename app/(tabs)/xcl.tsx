@@ -16,6 +16,7 @@ import {
   StyleSheet,
   ScrollView,
   Linking,
+  Modal,
 } from "react-native";
 import axios from "axios";
 import QRCode from "react-native-qrcode-svg";
@@ -90,7 +91,13 @@ type Utxo = {
 type XclActivityItem = {
   txid: string;
   kind: "sent" | "received" | "unknown";
+  netSats?: bigint; // + received, - sent (includes fee)
+  confirmations?: number;
+  time?: number; // unix seconds
 };
+
+const VERIFY_API = "https://pay.projectxcl.com/api/verify";
+const BACKUP_FLAG = "xcl_backup_confirmed";
 
 function maskAddr(a: string) {
   if (!a) return "";
@@ -450,7 +457,41 @@ async function fetchXclActivity(addr: string): Promise<XclActivityItem[]> {
     out.push({ txid, kind });
   }
 
-  return out.slice(0, 25);
+  const top = out.slice(0, 25);
+
+  // Fill in amount / confirmations / time for the most recent items.
+  await Promise.all(
+    top.slice(0, 10).map(async (it) => {
+      try {
+        const tr = await axios.get(`${XCL_EXPLORER_BASE}/ext/gettx/${it.txid}`, { timeout: 15000 });
+        const tx = tr.data?.tx;
+        if (!tx) return;
+        let net = 0n;
+        for (const v of tx.vout || []) if (v?.addresses === a) net += BigInt(Math.round(Number(v.amount) || 0));
+        for (const v of tx.vin || []) if (v?.addresses === a) net -= BigInt(Math.round(Number(v.amount) || 0));
+        it.netSats = net;
+        if (net > 0n) it.kind = "received";
+        else if (net < 0n) it.kind = "sent";
+        const bc = Number(tr.data?.blockcount);
+        const bi = Number(tx.blockindex);
+        if (Number.isFinite(bc) && Number.isFinite(bi) && bi > 0) it.confirmations = Math.max(0, bc - bi + 1);
+        if (Number(tx.timestamp) > 0) it.time = Number(tx.timestamp);
+      } catch {
+        // details are optional
+      }
+    })
+  );
+
+  return top;
+}
+
+function timeAgo(sec?: number) {
+  if (!sec) return "";
+  const d = Math.max(0, Math.floor(Date.now() / 1000) - sec);
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+  return `${Math.floor(d / 86400)} d ago`;
 }
 
 // -----------------------------
@@ -512,6 +553,12 @@ export default function XclTab() {
   const [utxos, setUtxos] = useState<Utxo[]>([]);
   const [spendableSats, setSpendableSats] = useState<bigint>(0n);
 
+  const [utxosLoaded, setUtxosLoaded] = useState(false);
+  const [toVerify, setToVerify] = useState<{ official: boolean; owner?: string } | null>(null);
+  const [backedUp, setBackedUp] = useState(true);
+  const [quiz, setQuiz] = useState<{ idx: number[]; words: string[] } | null>(null);
+  const [quizInput, setQuizInput] = useState(["", "", ""]);
+
   const [previewVbytes, setPreviewVbytes] = useState<number | null>(null);
   const [previewFeeSats, setPreviewFeeSats] = useState<bigint | null>(null);
 
@@ -553,12 +600,43 @@ export default function XclTab() {
       if (savedPath) setPathUsed(savedPath);
       setHasWallet(!!savedMnemonic);
 
+      setBackedUp(!savedMnemonic || (await SecureStore.getItemAsync(BACKUP_FLAG)) === "1");
+
       if (savedAddr && isValidXclBech32(savedAddr)) {
         setTimeout(() => refresh(savedAddr), 300);
-        setTimeout(() => refreshActivity(savedAddr), 500);
+      }
+
+      // Suggested fee from the node (XCL per kvB -> sat/vB), never below 1.
+      try {
+        const f = await apiGet("/v1/fee");
+        const satPerVb = Math.ceil((Number(f?.feerate) * 1e8) / 1000);
+        if (Number.isFinite(satPerVb) && satPerVb >= 1 && satPerVb <= 200) setFeeRate(String(satPerVb));
+      } catch {
+        // keep default
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Official-address check for the recipient
+  useEffect(() => {
+    const t = toAddr.trim();
+    setToVerify(null);
+    if (!isValidXclBech32(t)) return;
+    let cancelled = false;
+    const h = setTimeout(async () => {
+      try {
+        const r = await axios.get(`${VERIFY_API}/${encodeURIComponent(t)}`, { timeout: 10000 });
+        if (!cancelled && r.data?.valid) setToVerify({ official: !!r.data.official, owner: r.data.owner });
+      } catch {
+        // optional
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(h);
+    };
+  }, [toAddr]);
 
   const validAddr = useMemo(() => isValidXclBech32(address), [address]);
   const validTo = useMemo(() => isValidXclBech32(toAddr), [toAddr]);
@@ -628,11 +706,10 @@ export default function XclTab() {
     setSpendableSats(0n);
     setActivity([]);
     setActivityStatus("");
-
-    Alert.alert(
-      "Wallet created ✅",
-      "IMPORTANT: Back up your 12-word recovery phrase next. If you lose it, you lose the wallet."
-    );
+    setUtxosLoaded(false);
+    await SecureStore.deleteItemAsync(BACKUP_FLAG);
+    setBackedUp(false);
+    setPhraseShown(mnemonic);
 
     await refresh(xclAddr);
     await refreshActivity(xclAddr);
@@ -643,6 +720,41 @@ export default function XclTab() {
     if (!m) return Alert.alert("No wallet", "Create a wallet first.");
     if (!(await requireAuth("Show your 12-word recovery phrase"))) return;
     setPhraseShown(m);
+  }
+
+  function startQuiz(phrase: string) {
+    const words = phrase.trim().split(/\s+/);
+    // Fisher-Yates shuffle with secure random bytes, take 3 positions
+    const order = words.map((_, i) => i);
+    const rnd = ExpoCrypto.getRandomBytes(order.length);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = rnd[i] % (i + 1);
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    const idx = order.slice(0, 3).sort((x, y) => x - y);
+    setQuizInput(["", "", ""]);
+    setQuiz({ idx, words });
+  }
+
+  async function checkQuiz() {
+    if (!quiz) return;
+    const ok = quiz.idx.every((n, i) => quizInput[i].trim().toLowerCase() === quiz.words[n]);
+    if (!ok) return Alert.alert("Not quite", "One or more words don't match. Check your written copy and try again.");
+    await SecureStore.setItemAsync(BACKUP_FLAG, "1");
+    setBackedUp(true);
+    setQuiz(null);
+    setQuizInput(["", "", ""]);
+    showToast("success", "Backup confirmed.");
+  }
+
+  function setMax() {
+    if (!utxos.length) return showToast("info", "Still loading your balance. Try again in a moment.");
+    const fr = Number(feeRate);
+    if (!Number.isFinite(fr) || fr < 1) return showToast("error", "Enter a fee rate first.");
+    const fee = BigInt(Math.ceil(estimateVBytesP2WPKH(utxos.length, 1) * fr));
+    const max = spendableSats - fee;
+    if (max <= 546n) return showToast("error", "Balance is too small to cover the fee.");
+    setAmountXcl(formatXclFromSats(max));
   }
 
   async function copyAddress() {
@@ -681,7 +793,7 @@ export default function XclTab() {
       const r = await apiGet(`/v1/balance/${encodeURIComponent(a)}`);
       setBalance(r.balance);
       setUtxoCount(r.utxoCount);
-      await refreshActivity(a);
+      await Promise.all([refreshActivity(a), loadSpendable(a, true)]);
     } catch (e: any) {
       showToast("error", e?.message || "Failed");
     } finally {
@@ -689,11 +801,14 @@ export default function XclTab() {
     }
   }
 
-  async function loadSpendable() {
-    const a = address.trim();
-    if (!isValidXclBech32(a)) return showToast("error", "Create/enter a valid wallet address first.");
+  async function loadSpendable(addrOverride?: string, quiet = false) {
+    const a = (addrOverride || address).trim();
+    if (!isValidXclBech32(a)) {
+      if (!quiet) showToast("error", "Create/enter a valid wallet address first.");
+      return;
+    }
 
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const r = await apiGet(`/v1/utxos/${encodeURIComponent(a)}`);
       const list: Utxo[] = r.utxos || [];
@@ -702,11 +817,12 @@ export default function XclTab() {
       let total = 0n;
       for (const u of list) total += satsFromXcl(u.amount);
       setSpendableSats(total);
-      showToast("success", "Loaded spendable UTXOs.");
+      setUtxosLoaded(true);
+      if (!quiet) showToast("success", "Balance updated.");
     } catch (e: any) {
-      showToast("error", e?.message || "Failed");
+      if (!quiet) showToast("error", e?.message || "Failed");
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }
 
@@ -729,7 +845,10 @@ export default function XclTab() {
       const fromAddr = address.trim();
       if (!isValidXclBech32(fromAddr)) return showToast("error", "Create a wallet first.");
       if (!isValidXclBech32(toAddr.trim())) return showToast("error", "Enter a valid recipient xcl1… address.");
-      if (!utxos.length) return showToast("info", "Tap Load XCL first (so we know what’s spendable).");
+      if (!utxos.length) {
+        await loadSpendable(fromAddr, true);
+        return showToast("info", utxosLoaded ? "No spendable XCL yet." : "Loading your balance. Tap Review & Send again.");
+      }
 
       const amt = Number(amountXcl);
       if (!Number.isFinite(amt) || amt <= 0) return showToast("error", "Enter a valid amount.");
@@ -766,14 +885,13 @@ export default function XclTab() {
         picked.push(u);
         inSum += satsFromXcl(u.amount);
 
-        const vbytesEst = estimateVBytesP2WPKH(picked.length, 2);
-        const feeEst = BigInt(Math.ceil(vbytesEst * fr));
+        const feeEst = BigInt(Math.ceil(estimateVBytesP2WPKH(picked.length, 2) * fr));
         if (inSum >= target + feeEst) break;
       }
 
-      const vbytesEst2 = estimateVBytesP2WPKH(picked.length, 2);
-      const feeEst2 = BigInt(Math.ceil(vbytesEst2 * fr));
-      if (inSum < target + feeEst2) return showToast("error", "Not enough to cover amount + fee.");
+      const fee1 = BigInt(Math.ceil(estimateVBytesP2WPKH(picked.length, 1) * fr));
+      const fee2 = BigInt(Math.ceil(estimateVBytesP2WPKH(picked.length, 2) * fr));
+      if (inSum < target + fee1) return showToast("error", "Not enough to cover amount + fee.");
 
       // 2) build+sign (2 passes)
       const dust = 546n;
@@ -785,7 +903,8 @@ export default function XclTab() {
         return { ok: true as const, change, outputs: 2 as const };
       };
 
-      let feeUsed = BigInt(Math.ceil(estimateVBytesP2WPKH(picked.length, 2) * fr));
+      const dustLimit = 546n;
+      let feeUsed = inSum - target - fee2 >= dustLimit ? fee2 : fee1;
 
       let finalRawHex = "";
       let lastMeasuredVbytes = 0;
@@ -950,8 +1069,6 @@ export default function XclTab() {
       showToast("success", `Sent ✅ ${shortTxid(finalTxid)}`, 2600);
 
       await refresh(fromAddr);
-      await loadSpendable();
-      await refreshActivity(fromAddr);
     } catch (e: any) {
       showToast("error", e?.message || "Send failed");
     } finally {
@@ -964,6 +1081,15 @@ export default function XclTab() {
       <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
         <Text style={styles.title}>XCL Wallet</Text>
         <Text style={styles.sub}>Your keys stay on this phone</Text>
+
+        {hasWallet && !backedUp && (
+          <Pressable style={styles.banner} onPress={showRecoveryPhrase}>
+            <Text style={styles.bannerTitle}>Back up your wallet</Text>
+            <Text style={styles.bannerText}>
+              Write down your 12-word recovery phrase. Without it, a lost or broken phone means lost XCL. Tap to start.
+            </Text>
+          </Pressable>
+        )}
 
         <View style={styles.card}>
           <Text style={styles.label}>Wallet</Text>
@@ -1030,13 +1156,9 @@ export default function XclTab() {
         <View style={styles.card}>
           <Text style={styles.label}>Send</Text>
 
-          <View style={{ flexDirection: "row", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <Pressable style={styles.btn} onPress={loadSpendable} disabled={!validAddr || loading}>
-              <Text style={styles.btnText}>{loading ? "…" : "Load XCL"}</Text>
-            </Pressable>
-
-            <Text style={styles.sub2}>Available to send: {formatXclFromSats(spendableSats)} XCL</Text>
-          </View>
+          <Text style={styles.sub2}>
+            Available to send: {utxosLoaded ? `${formatXclFromSats(spendableSats)} XCL` : "loading…"}
+          </Text>
 
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 10 }}>
             <Text style={styles.sub2}>To (xcl1…)</Text>
@@ -1053,10 +1175,18 @@ export default function XclTab() {
             autoCapitalize="none"
             autoCorrect={false}
           />
+          {toVerify?.official && (
+            <Text style={styles.official}>✓ Official Project XCL address{toVerify.owner ? `: ${toVerify.owner}` : ""}</Text>
+          )}
 
           <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.sub2}>Amount (XCL)</Text>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={styles.sub2}>Amount (XCL)</Text>
+                <Pressable onPress={setMax} hitSlop={8}>
+                  <Text style={styles.maxLink}>Max</Text>
+                </Pressable>
+              </View>
               <TextInput style={styles.input} value={amountXcl} onChangeText={setAmountXcl} keyboardType="numeric" />
             </View>
             <View style={{ flex: 1 }}>
@@ -1107,10 +1237,23 @@ export default function XclTab() {
                         </View>
                         <Text style={styles.txMono}>{shortTxid(it.txid)}</Text>
                       </View>
-                      <Text style={styles.sub2}>{it.txid}</Text>
+                      {it.netSats !== undefined && (
+                        <Text style={[styles.txAmt, { color: it.netSats < 0n ? "#ff8a8a" : "#7ee2a8" }]}>
+                          {it.netSats < 0n ? "−" : "+"}
+                          {formatXclFromSats(it.netSats < 0n ? -it.netSats : it.netSats)} XCL
+                        </Text>
+                      )}
+                      <Text style={styles.sub2}>
+                        {it.confirmations === undefined
+                          ? ""
+                          : it.confirmations === 0
+                            ? "Pending · "
+                            : `${it.confirmations >= 100 ? "100+" : it.confirmations} confirmation${it.confirmations === 1 ? "" : "s"} · `}
+                        {timeAgo(it.time)}
+                      </Text>
                     </View>
                     <Pressable style={styles.btn} onPress={() => openUrlSafe(url)}>
-                      <Text style={styles.btnText}>Open</Text>
+                      <Text style={styles.btnText}>Explorer</Text>
                     </Pressable>
                   </View>
                 );
@@ -1130,7 +1273,46 @@ export default function XclTab() {
       </ScrollView>
 
       {/* Shared confirm modal */}
-      <RecoveryPhraseModal phrase={phraseShown} onClose={() => setPhraseShown(null)} />
+      <RecoveryPhraseModal
+        phrase={phraseShown}
+        onClose={() => {
+          const p = phraseShown;
+          setPhraseShown(null);
+          if (p && !backedUp) startQuiz(p);
+        }}
+      />
+
+      <Modal visible={!!quiz} transparent animationType="fade" onRequestClose={() => setQuiz(null)}>
+        <View style={styles.quizBackdrop}>
+          <View style={styles.quizCard}>
+            <Text style={styles.label}>Check your backup</Text>
+            <Text style={styles.sub2}>Type these words from your recovery phrase.</Text>
+            {quiz?.idx.map((n, i) => (
+              <View key={n} style={{ marginTop: 10 }}>
+                <Text style={styles.sub2}>Word #{n + 1}</Text>
+                <TextInput
+                  style={styles.input}
+                  value={quizInput[i]}
+                  onChangeText={(v) => setQuizInput((q) => q.map((x, j) => (j === i ? v : x)))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  spellCheck={false}
+                />
+              </View>
+            ))}
+            <View style={styles.row}>
+              <Pressable style={styles.btn} onPress={() => setQuiz(null)}>
+                <Text style={styles.btnText}>Later</Text>
+              </Pressable>
+              <Pressable style={styles.btnPrimary} onPress={checkQuiz}>
+                <Text style={styles.btnText}>Check</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <ConfirmTxModal
         visible={confirmOpen}
@@ -1219,6 +1401,14 @@ const styles = StyleSheet.create({
     borderTopColor: "#24243a",
   },
   txMono: { color: "white", fontWeight: "800" },
+  txAmt: { marginTop: 4, fontWeight: "800" },
+  official: { marginTop: 6, color: "#7ee2a8", fontWeight: "700" },
+  maxLink: { color: "#a998ff", fontWeight: "800", marginTop: 4 },
+  banner: { marginTop: 14, backgroundColor: "#3a2e10", borderColor: "#ffcc66", borderWidth: 1, borderRadius: 14, padding: 14 },
+  bannerTitle: { color: "#ffcc66", fontWeight: "800" },
+  bannerText: { color: "#f1e3c0", marginTop: 4 },
+  quizBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", padding: 20 },
+  quizCard: { backgroundColor: "#151525", borderRadius: 14, padding: 16, borderWidth: 1, borderColor: "#24243a" },
 
   badge: {
     borderRadius: 999,

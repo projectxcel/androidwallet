@@ -133,6 +133,7 @@ export default function WalletSetupScreen() {
         return;
       }
 
+      await SecureStore.setItemAsync("xcl_backup_confirmed", "1"); // they already have the phrase
       await finishSetup(m);
     } catch (e: any) {
       Alert.alert("Import failed", e?.message || "Could not import wallet.");
@@ -147,6 +148,7 @@ export default function WalletSetupScreen() {
       // 128 bits entropy → 12 words
       const entropy = await ExpoCrypto.getRandomBytesAsync(16);
       const mnemonic = entropyToMnemonic(entropy, WORDLIST_EN);
+      await SecureStore.deleteItemAsync("xcl_backup_confirmed");
       await finishSetup(mnemonic, false);
       // Show the words right away so the backup can't be skipped.
       setNewPhrase(mnemonic);

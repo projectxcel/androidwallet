@@ -36,8 +36,17 @@ const CHAOS_CHAIN_ID = 13371337;
 const CHAOS_SYMBOL = "CHAOS";
 const EXPLORER_BASE = "https://explorer.chaossnail.com";
 
-// wXCL address (only used to prevent manual-import duplicates)
-const WXCL_ADDRESS = "0xE30a4841C4FbacB5a65a05A15e80D5b4207B8003";
+// Official bridged wXCL token (Wrapped XCL, 18 decimals)
+const WXCL_ADDRESS = "0xe0Bc89DD2236a8705CDb4D625961c498b0802AF0";
+
+// "official" = the real wXCL; "lookalike" = another contract using an XCL-style symbol or name
+function tokenTrust(t: { address: string; symbol?: string; name?: string }): "official" | "lookalike" | "none" {
+  if (t.address.toLowerCase() === WXCL_ADDRESS.toLowerCase()) return "official";
+  const sym = String(t.symbol || "").trim().toLowerCase();
+  const name = String(t.name || "").trim().toLowerCase();
+  if (/^w?xcl$/.test(sym) || name.includes("wrapped xcl")) return "lookalike";
+  return "none";
+}
 
 // Derivation path for EVM
 const EVM_PATH = "m/44'/60'/0'/0/0";
@@ -1000,7 +1009,10 @@ export default function ChaosTab() {
                 style={[styles.pill, assetKey.toLowerCase() === t.address.toLowerCase() && styles.pillActive]}
                 onPress={() => setAssetKey(t.address.toLowerCase())}
               >
-                <Text style={styles.pillText}>{t.symbol || "TOKEN"}</Text>
+                <Text style={styles.pillText}>
+                  {t.symbol || "TOKEN"}
+                  {tokenTrust(t) === "official" ? " ✓" : tokenTrust(t) === "lookalike" ? " ⚠" : ""}
+                </Text>
               </Pressable>
             ))}
           </View>
@@ -1074,6 +1086,10 @@ export default function ChaosTab() {
                         <Text style={styles.tokenTitle}>
                           {t.symbol || "TOKEN"} • {shortAddr(t.address)} {isExplorer ? "• explorer" : ""}
                         </Text>
+                        {tokenTrust(t) === "official" && <Text style={styles.trustOk}>✓ Official wXCL (XCL bridge)</Text>}
+                        {tokenTrust(t) === "lookalike" && (
+                          <Text style={styles.trustWarn}>⚠ Not the official wXCL. Check this contract before trusting it.</Text>
+                        )}
                         <Text style={styles.sub2}>{tokenBals[key] ?? "—"}</Text>
                       </View>
                     </View>
@@ -1221,6 +1237,8 @@ export default function ChaosTab() {
 }
 
 const styles = StyleSheet.create({
+  trustOk: { marginTop: 2, color: "#7ee2a8", fontWeight: "700", fontSize: 12 },
+  trustWarn: { marginTop: 2, color: "#ffcc66", fontWeight: "700", fontSize: 12 },
   root: { flex: 1, padding: 16, backgroundColor: "#0b0b12" },
   title: { fontSize: 26, fontWeight: "800", color: "white" },
   sub: { marginTop: 4, color: "#c9c9d6" },
