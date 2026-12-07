@@ -29,6 +29,7 @@ import { concatBytes } from "@noble/hashes/utils";
 import { bech32 } from "bech32";
 
 import { useRouter } from "expo-router";
+import RecoveryPhraseModal from "./components/RecoveryPhraseModal";
 import { ethers } from "ethers";
 
 // ---- noble adapters (avoid crypto.subtle) ----
@@ -87,6 +88,7 @@ export default function WalletSetupScreen() {
   const [mode, setMode] = useState<"choose" | "import" | "create">("choose");
   const [mnemonicInput, setMnemonicInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [newPhrase, setNewPhrase] = useState<string | null>(null);
 
   const valid = useMemo(() => {
     if (mode !== "import") return false;
@@ -94,7 +96,7 @@ export default function WalletSetupScreen() {
     return m.split(" ").length === 12 && validateMnemonic(m, WORDLIST_EN);
   }, [mode, mnemonicInput]);
 
-  async function finishSetup(mnemonic: string) {
+  async function finishSetup(mnemonic: string, go = true) {
     // Store single source of truth for both tabs
     await SecureStore.setItemAsync("xcl_mnemonic", mnemonic);
 
@@ -118,7 +120,7 @@ export default function WalletSetupScreen() {
       await SecureStore.setItemAsync("chaos_evm_address", evm);
     }
 
-    router.replace("/(tabs)/xcl");
+    if (go) router.replace("/(tabs)/xcl");
   }
 
   async function importWallet() {
@@ -145,8 +147,9 @@ export default function WalletSetupScreen() {
       // 128 bits entropy → 12 words
       const entropy = await ExpoCrypto.getRandomBytesAsync(16);
       const mnemonic = entropyToMnemonic(entropy, WORDLIST_EN);
-      await finishSetup(mnemonic);
-      Alert.alert("Wallet created ✅", "Open XCL tab → Show Recovery and back it up right now.");
+      await finishSetup(mnemonic, false);
+      // Show the words right away so the backup can't be skipped.
+      setNewPhrase(mnemonic);
     } catch (e: any) {
       Alert.alert("Create failed", e?.message || "Could not create wallet.");
     } finally {
@@ -211,6 +214,9 @@ export default function WalletSetupScreen() {
                   placeholderTextColor="#7c7c96"
                   autoCapitalize="none"
                   autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  spellCheck={false}
                   multiline
                 />
 
@@ -240,6 +246,13 @@ export default function WalletSetupScreen() {
           </ScrollView>
         </TouchableWithoutFeedback>
       </KeyboardAvoidingView>
+      <RecoveryPhraseModal
+        phrase={newPhrase}
+        onClose={() => {
+          setNewPhrase(null);
+          router.replace("/(tabs)/xcl");
+        }}
+      />
     </SafeAreaView>
   );
 }

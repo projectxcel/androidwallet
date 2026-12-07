@@ -28,6 +28,7 @@ import { ethers } from "ethers";
 
 import ScanQrModal from "../components/ScanQrModal";
 import ConfirmTxModal from "../components/ConfirmTxModal";
+import { useReauth } from "../components/ReauthProvider";
 
 // -------- CHAOSSnail config --------
 const CHAOS_RPC = "https://rpc.chaossnail.com";
@@ -328,6 +329,7 @@ type ChaosSendPlan =
     };
 
 export default function ChaosTab() {
+  const { requireAuth } = useReauth();
   const [evmAddress, setEvmAddress] = useState("");
   const [wallet, setWallet] = useState<ethers.Wallet | null>(null);
 
@@ -838,6 +840,7 @@ export default function ChaosTab() {
     try {
       if (!wallet) return showToast("error", "No wallet found.");
       if (!sendPlan) return showToast("error", "Nothing to send.");
+      if (!(await requireAuth(sendPlan.kind === "native" ? "Send CHAOS" : `Send ${sendPlan.tokenSymbol}`))) return;
 
       setLoading(true);
 

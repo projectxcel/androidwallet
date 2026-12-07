@@ -70,7 +70,7 @@ export default function XclHelpCard() {
         <Text style={s.label}>Check an address</Text>
         <Text style={s.note}>
           XCL will never message you first or ask for your recovery phrase. Before sending to an address someone gave
-          you as "official", check it here.
+          you as “official”, check it here.
         </Text>
         <TextInput
           style={s.input}

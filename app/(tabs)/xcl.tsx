@@ -37,6 +37,8 @@ import { bech32 } from "bech32";
 import ScanQrModal from "../components/ScanQrModal";
 import ConfirmTxModal from "../components/ConfirmTxModal";
 import XclHelpCard from "../components/XclHelpCard";
+import RecoveryPhraseModal from "../components/RecoveryPhraseModal";
+import { useReauth } from "../components/ReauthProvider";
 
 // ---- @noble/secp256k1 hashing adapters (avoid crypto.subtle) ----
 const _secp: any = secp;
@@ -499,6 +501,8 @@ export default function XclTab() {
   const [loading, setLoading] = useState(false);
 
   const [hasWallet, setHasWallet] = useState(false);
+  const { requireAuth } = useReauth();
+  const [phraseShown, setPhraseShown] = useState<string | null>(null);
   const [pathUsed, setPathUsed] = useState(DEFAULT_PATH);
 
   // send UI
@@ -637,7 +641,8 @@ export default function XclTab() {
   async function showRecoveryPhrase() {
     const m = await SecureStore.getItemAsync("xcl_mnemonic");
     if (!m) return Alert.alert("No wallet", "Create a wallet first.");
-    Alert.alert("Recovery Phrase (12 words)", m);
+    if (!(await requireAuth("Show your 12-word recovery phrase"))) return;
+    setPhraseShown(m);
   }
 
   async function copyAddress() {
@@ -731,6 +736,7 @@ export default function XclTab() {
 
       const fr = Number(feeRate);
       if (!Number.isFinite(fr) || fr < 1) return showToast("error", "Enter sat/vB (>=1).");
+      if (fr > 200) return showToast("error", "That fee rate looks far too high. Typical XCL fees are 1-10 sat/vB.");
 
       const mnemonic = await SecureStore.getItemAsync("xcl_mnemonic");
       if (!mnemonic) return showToast("error", "No wallet found. Create a wallet first.");
@@ -933,6 +939,7 @@ export default function XclTab() {
       const fromAddr = address.trim();
       if (!isValidXclBech32(fromAddr)) return showToast("error", "Create a wallet first.");
       if (!sendPlan) return showToast("error", "Nothing to send.");
+      if (!(await requireAuth(`Send ${sendPlan.amountXcl} XCL`))) return;
 
       setLoading(true);
 
@@ -1123,6 +1130,8 @@ export default function XclTab() {
       </ScrollView>
 
       {/* Shared confirm modal */}
+      <RecoveryPhraseModal phrase={phraseShown} onClose={() => setPhraseShown(null)} />
+
       <ConfirmTxModal
         visible={confirmOpen}
         title="Review Transaction"

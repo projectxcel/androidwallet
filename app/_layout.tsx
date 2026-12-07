@@ -2,11 +2,14 @@
 import React from "react";
 import { Slot } from "expo-router";
 import AuthGate from "./components/AuthGate";
+import ReauthProvider from "./components/ReauthProvider";
 
 export default function RootLayout() {
   return (
     <AuthGate>
-      <Slot />
+      <ReauthProvider>
+        <Slot />
+      </ReauthProvider>
     </AuthGate>
   );
 }

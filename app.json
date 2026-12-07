@@ -2,7 +2,7 @@
   "expo": {
     "name": "xcl-wallet",
     "slug": "xcl-wallet",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "xclwallet",
@@ -18,7 +18,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.projectxcl.wallet",
-      "buildNumber": "2",
+      "buildNumber": "3",
       "infoPlist": {
         "NSCameraUsageDescription": "XCL Wallet needs camera access to scan QR codes for addresses and transactions.",
         "ITSAppUsesNonExemptEncryption": false
@@ -26,7 +26,7 @@
     },
     "android": {
       "package": "com.projectxcl.wallet",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
         "backgroundColor": "#0b0b12"
@@ -38,7 +38,8 @@
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
-      ]
+      ],
+      "allowBackup": false
     },
     "web": {
       "output": "static",

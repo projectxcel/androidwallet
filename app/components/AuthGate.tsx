@@ -16,51 +16,22 @@ import {
   TouchableWithoutFeedback,
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import * as LocalAuthentication from "expo-local-authentication";
-import * as ExpoCrypto from "expo-crypto";
 import { useRouter, useSegments } from "expo-router";
+import {
+  MNEMONIC_KEY,
+  hasPin,
+  setPin as savePin,
+  verifyPin,
+  pinLockRemainingMs,
+  phraseMatchesWallet,
+  biometricAvailable,
+  promptBiometric as promptBio,
+  formatWait,
+} from "../lib/security";
 
 type Props = { children: React.ReactNode };
 
-const PIN_HASH_KEY = "app_pin_hash_v1";
-const PIN_SALT_KEY = "app_pin_salt_v1";
-
-// Wallet key your app uses as “source of truth”
-const MNEMONIC_KEY = "xcl_mnemonic";
-
-async function sha256(s: string) {
-  return ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA256, s);
-}
-
-async function getOrCreateSalt() {
-  let salt = await SecureStore.getItemAsync(PIN_SALT_KEY);
-  if (salt) return salt;
-
-  const bytes = await ExpoCrypto.getRandomBytesAsync(16);
-  salt = Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  await SecureStore.setItemAsync(PIN_SALT_KEY, salt);
-  return salt;
-}
-
-async function hashPin(pin: string) {
-  const salt = await getOrCreateSalt();
-  return sha256(`${salt}:${pin}`);
-}
-
-async function promptBiometric(): Promise<boolean> {
-  try {
-    const result = await LocalAuthentication.authenticateAsync({
-      promptMessage: "Authenticate to unlock wallet",
-      fallbackLabel: "Use PIN",
-      disableDeviceFallback: false,
-    });
-    return result.success;
-  } catch {
-    return false;
-  }
-}
+const promptBiometric = () => promptBio("Unlock XCL Wallet");
 
 export default function AuthGate({ children }: Props) {
   const router = useRouter();
@@ -72,7 +43,10 @@ export default function AuthGate({ children }: Props) {
   // after PIN/biometric unlock, we also require wallet setup
   const [walletReady, setWalletReady] = useState(false);
 
-  const [pinMode, setPinMode] = useState<"setup" | "verify">("verify");
+  const [pinMode, setPinMode] = useState<"setup" | "verify" | "recover">("verify");
+  const [recoverPhrase, setRecoverPhrase] = useState("");
+  const [lockMsg, setLockMsg] = useState("");
+  const [cover, setCover] = useState(false);
   const [pin, setPin] = useState("");
   const [pin2, setPin2] = useState("");
 
@@ -130,50 +104,60 @@ export default function AuthGate({ children }: Props) {
 
   async function handleSetupPin() {
     if (!canSubmitSetup) return;
-    const hash = await hashPin(pin);
-    await SecureStore.setItemAsync(PIN_HASH_KEY, hash);
+    await savePin(pin);
+    setPin("");
+    setPin2("");
+    setLockMsg("");
     setPinMode("verify");
     setLocked(false);
   }
 
   async function handleVerifyPin() {
     if (!canSubmitVerify) return;
-    const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
-    const inputHash = await hashPin(pin);
-    if (stored === inputHash) {
+    const r = await verifyPin(pin);
+    setPin("");
+    if (r.ok) {
+      setLockMsg("");
       setLocked(false);
-      setPin("");
-    } else {
-      Alert.alert("Wrong PIN", "Try again.");
-      setPin("");
+      return;
     }
+    setLockMsg(
+      r.lockedMs > 0
+        ? `Too many wrong PINs. Try again in ${formatWait(r.lockedMs)}.`
+        : `Wrong PIN. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? "try" : "tries"} left before a lockout.`
+    );
   }
 
-  async function resetPin() {
-    Alert.alert(
-      "Reset PIN?",
-      "This will delete your PIN and require setting a new one. Your wallet remains safe.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Reset",
-          style: "destructive",
-          onPress: async () => {
-            await SecureStore.deleteItemAsync(PIN_HASH_KEY);
-            await SecureStore.deleteItemAsync(PIN_SALT_KEY);
-            setPinMode("setup");
-            setPin("");
-            setPin2("");
-          },
-        },
-      ]
-    );
+  // "Forgot PIN": a new PIN may only be set by someone who can type the wallet's
+  // recovery phrase. (Before, anyone holding the phone could reset it and get in.)
+  async function startRecover() {
+    const hasWallet = Boolean(await SecureStore.getItemAsync(MNEMONIC_KEY));
+    if (!hasWallet) {
+      setPinMode("setup"); // nothing to protect yet
+      return;
+    }
+    setRecoverPhrase("");
+    setPinMode("recover");
+  }
+
+  async function submitRecover() {
+    if (await phraseMatchesWallet(recoverPhrase)) {
+      setRecoverPhrase("");
+      setLockMsg("");
+      setPin("");
+      setPin2("");
+      setPinMode("setup");
+    } else {
+      Alert.alert("That phrase doesn't match", "Type the 12-word recovery phrase of the wallet on this phone.");
+    }
   }
 
   function handleAppStateChange(next: AppStateStatus) {
     // Ignore duplicate events (common on Android when relaunching after kill)
     if (next === lastAppState.current) return;
     lastAppState.current = next;
+
+    setCover(next !== "active");
 
     if (next === "background") {
       clearInactiveTimer();
@@ -202,16 +186,17 @@ export default function AuthGate({ children }: Props) {
     (async () => {
       try {
         // Decide if PIN is already set
-        const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
+        const stored = await hasPin();
         setPinMode(stored ? "verify" : "setup");
+        const wait = await pinLockRemainingMs();
+        if (wait > 0) setLockMsg(`Too many wrong PINs. Try again in ${formatWait(wait)}.`);
 
         // Biometric availability
-        const hasHardware = await LocalAuthentication.hasHardwareAsync();
-        const enrolled = await LocalAuthentication.isEnrolledAsync();
-        setBiometricAvail(Boolean(hasHardware && enrolled));
+        const bio = await biometricAvailable();
+        setBiometricAvail(bio);
 
         // Initial biometric attempt only if PIN exists and biometrics available
-        if (stored && hasHardware && enrolled) {
+        if (stored && bio) {
           const ok = await promptBiometric();
           if (ok) setLocked(false);
         }
@@ -272,6 +257,35 @@ export default function AuthGate({ children }: Props) {
               </Pressable>
             )}
 
+            {pinMode === "recover" ? (
+              <View style={styles.card}>
+                <Text style={styles.label}>Forgot your PIN?</Text>
+                <Text style={styles.sub}>
+                  Type the 12-word recovery phrase of the wallet on this phone. If it matches, you can set a new PIN.
+                </Text>
+                <TextInput
+                  style={[styles.input, { height: 110, textAlignVertical: "top" }]}
+                  value={recoverPhrase}
+                  onChangeText={setRecoverPhrase}
+                  placeholder="word1 word2 … word12"
+                  placeholderTextColor="#7c7c96"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  spellCheck={false}
+                  multiline
+                />
+                <View style={{ flexDirection: "row", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
+                  <Pressable style={styles.btnPrimary} onPress={submitRecover}>
+                    <Text style={styles.btnText}>Check phrase</Text>
+                  </Pressable>
+                  <Pressable style={styles.btn} onPress={() => { setRecoverPhrase(""); setPinMode("verify"); }}>
+                    <Text style={styles.btnText}>Back</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
             <View style={styles.card}>
               <Text style={styles.label}>{pinMode === "setup" ? "Create PIN" : "PIN"}</Text>
 
@@ -296,7 +310,7 @@ export default function AuthGate({ children }: Props) {
                 <>
                   <Text style={[styles.label, { marginTop: 10 }]}>Confirm PIN</Text>
                   <TextInput
-                    ref={(r) => (confirmRef.current = r)}
+                    ref={(r) => { confirmRef.current = r; }}
                     style={styles.input}
                     value={pin2}
                     onChangeText={setPin2}
@@ -323,8 +337,8 @@ export default function AuthGate({ children }: Props) {
                 )}
 
                 {pinMode === "verify" && (
-                  <Pressable style={styles.btn} onPress={resetPin}>
-                    <Text style={styles.btnText}>Reset PIN</Text>
+                  <Pressable style={styles.btn} onPress={startRecover}>
+                    <Text style={styles.btnText}>Forgot PIN?</Text>
                   </Pressable>
                 )}
 
@@ -332,7 +346,9 @@ export default function AuthGate({ children }: Props) {
                   <Text style={styles.btnText}>Hide Keyboard</Text>
                 </Pressable>
               </View>
+              {!!lockMsg && <Text style={[styles.sub, { color: "#ff8080", marginTop: 10 }]}>{lockMsg}</Text>}
             </View>
+            )}
 
             <View style={{ height: 40 }} />
           </ScrollView>
@@ -341,9 +357,19 @@ export default function AuthGate({ children }: Props) {
     );
   }
 
-  // Unlocked + wallet ready
+  // Unlocked + wallet ready. While the app is in the app switcher, cover it so
+  // balances and addresses don't show in the recent-apps preview.
   if (walletReady || isOnWalletSetup) {
-    return <>{children}</>;
+    return (
+      <>
+        {children}
+        {cover && (
+          <View style={[StyleSheet.absoluteFill, styles.boot]}>
+            <Text style={styles.bootText}>XCL Wallet</Text>
+          </View>
+        )}
+      </>
+    );
   }
 
   // Unlocked but no wallet → should redirect (safety)

@@ -4,7 +4,52 @@ import { SafeAreaView, View, TextInput, Pressable, Text, Alert, StyleSheet } fro
 import { WebView } from "react-native-webview";
 import { ethers } from "ethers";
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getChaosWallet, makeChaosProvider, CHAOS_CHAIN_ID, CHAOS_CHAIN_ID_HEX } from "../lib/chaosWallet";
+import { useReauth } from "../components/ReauthProvider";
+
+const SITES_KEY = "dapp_connected_sites_v1";
+const MAX_UINT = (1n << 256n) - 1n;
+const erc20Iface = new ethers.Interface([
+  "function approve(address spender, uint256 amount)",
+  "function transfer(address to, uint256 amount)",
+  "function transferFrom(address from, address to, uint256 amount)",
+  "function setApprovalForAll(address operator, bool approved)",
+  "function increaseAllowance(address spender, uint256 addedValue)",
+]);
+
+/** Plain-language summary of what a dapp transaction does, with warnings. */
+function describeTx(tx: any): { text: string; danger: boolean } {
+  const lines: string[] = [];
+  let danger = false;
+  const value = tx?.value ? BigInt(tx.value) : 0n;
+  lines.push(`To: ${tx?.to || "(new contract)"}`);
+  if (value > 0n) lines.push(`Sends: ${ethers.formatEther(value)} CHAOS`);
+  const data = tx?.data ? String(tx.data) : "";
+  if (data && data !== "0x") {
+    try {
+      const parsed = erc20Iface.parseTransaction({ data });
+      if (parsed?.name === "approve" || parsed?.name === "increaseAllowance") {
+        const amt = BigInt(parsed.args[1]);
+        const unlimited = amt >= MAX_UINT / 2n;
+        lines.push(`TOKEN APPROVAL for contract ${tx?.to}`);
+        lines.push(`Lets ${parsed.args[0]} spend ${unlimited ? "ALL of this token, forever" : amt.toString() + " (raw units)"} from your wallet.`);
+        danger = unlimited;
+      } else if (parsed?.name === "setApprovalForAll") {
+        lines.push(`Lets ${parsed.args[0]} move ALL your items in collection ${tx?.to}.`);
+        danger = Boolean(parsed.args[1]);
+      } else if (parsed?.name === "transfer") {
+        lines.push(`Token transfer of ${BigInt(parsed.args[1]).toString()} raw units to ${parsed.args[0]}`);
+      } else if (parsed?.name === "transferFrom") {
+        lines.push(`Token transferFrom ${parsed.args[0]} to ${parsed.args[1]}`);
+      }
+    } catch {
+      lines.push(`Contract call ${data.slice(0, 10)} (${(data.length - 2) / 2} bytes of data)`);
+    }
+  }
+  if (danger) lines.unshift("⚠️ Only approve this if you fully trust this site. Scam sites use approvals to drain wallets.");
+  return { text: lines.join("\n"), danger };
+}
 
 const DEFAULT_URL = "https://projectxcl.com";
 
@@ -76,6 +121,19 @@ export default function BrowserTab() {
   const [addr, setAddr] = useState<string>("");
 
   const provider = useMemo(() => makeChaosProvider(), []);
+  const { requireAuth } = useReauth();
+  const sitesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    AsyncStorage.getItem(SITES_KEY)
+      .then((raw) => { sitesRef.current = new Set(raw ? JSON.parse(raw) : []); })
+      .catch(() => {});
+  }, []);
+
+  function rememberSite(domain: string) {
+    sitesRef.current.add(domain);
+    AsyncStorage.setItem(SITES_KEY, JSON.stringify([...sitesRef.current])).catch(() => {});
+  }
 
   useEffect(() => {
     (async () => {
@@ -119,16 +177,7 @@ export default function BrowserTab() {
   }
 
   async function confirmTx(domain: string, tx: any) {
-    const pretty =
-      JSON.stringify(
-        {
-          to: tx?.to,
-          value: tx?.value,
-          data: tx?.data ? String(tx.data).slice(0, 80) + (String(tx.data).length > 80 ? "…" : "") : undefined,
-        },
-        null,
-        2
-      ) || "";
+    const pretty = describeTx(tx).text;
 
     return new Promise<boolean>((resolve) => {
       Alert.alert(
@@ -148,6 +197,19 @@ export default function BrowserTab() {
 
     if (!id || !method) return;
 
+    // The wallet is only offered to secure (https) pages: on plain http anyone on
+    // the network could inject requests into the page.
+    if (!currentUrl.startsWith("https://") && method !== "eth_chainId") {
+      replyToWebView(id, null, "The wallet only works on secure (https) sites.");
+      return;
+    }
+    const connected = sitesRef.current.has(domain);
+    const needsConnection = ["personal_sign", "eth_sign", "eth_signTypedData_v4", "eth_sendTransaction"];
+    if (needsConnection.includes(method) && !connected) {
+      replyToWebView(id, null, "Connect the wallet to this site first.");
+      return;
+    }
+
     if (!wallet) {
       replyToWebView(id, null, "No wallet found. Import or create a wallet first.");
       return;
@@ -158,13 +220,20 @@ export default function BrowserTab() {
     try {
       switch (method) {
         case "eth_requestAccounts": {
-          const ok = await confirmConnect(domain);
-          if (!ok) throw new Error("User rejected connection");
+          if (!connected) {
+            const ok = await confirmConnect(domain);
+            if (!ok) throw new Error("User rejected connection");
+            rememberSite(domain);
+          }
           return replyToWebView(id, [signer.address]);
         }
 
         case "eth_accounts":
-          return replyToWebView(id, [signer.address]);
+          // Sites only learn your address after you connect.
+          return replyToWebView(id, connected ? [signer.address] : []);
+
+        case "eth_sign":
+          throw new Error("eth_sign is not supported (it can sign anything, including transactions).");
 
         case "eth_chainId":
           return replyToWebView(id, CHAOS_CHAIN_ID_HEX);
@@ -183,6 +252,7 @@ export default function BrowserTab() {
 
           const ok = await confirmSign(domain, message);
           if (!ok) throw new Error("User rejected signing");
+          if (!(await requireAuth(`Sign a message for ${domain}`))) throw new Error("User rejected signing");
 
           const toSign = message.startsWith("0x") ? ethers.getBytes(message) : message;
           const sig = await signer.signMessage(toSign as any);
@@ -193,11 +263,19 @@ export default function BrowserTab() {
           const typedJson = params?.[1];
           if (typeof typedJson !== "string") throw new Error("Invalid typed data");
 
-          const ok = await confirmSign(domain, typedJson);
-          if (!ok) throw new Error("User rejected signing");
-
           const typed = JSON.parse(typedJson);
           const { domain: d, types, message } = typed;
+          if (d?.chainId !== undefined && BigInt(d.chainId) !== BigInt(CHAOS_CHAIN_ID)) {
+            throw new Error("This signature is for a different network.");
+          }
+          const isPermit = /permit/i.test(String(typed?.primaryType || ""));
+          const preview = (isPermit
+            ? "⚠️ PERMIT: this signature lets the site spend your tokens without another approval. Only sign if you fully trust this site.\n\n"
+            : "") + typedJson;
+
+          const ok = await confirmSign(domain, preview);
+          if (!ok) throw new Error("User rejected signing");
+          if (!(await requireAuth(`Sign for ${domain}`))) throw new Error("User rejected signing");
           if (types?.EIP712Domain) delete types.EIP712Domain;
 
           const sig = await (signer as any).signTypedData(d, types, message);
@@ -210,6 +288,7 @@ export default function BrowserTab() {
 
           const ok = await confirmTx(domain, tx);
           if (!ok) throw new Error("User rejected transaction");
+          if (!(await requireAuth(`Send a transaction for ${domain}`))) throw new Error("User rejected transaction");
 
           const req: ethers.TransactionRequest = {
             to: tx.to,
