@@ -39,12 +39,16 @@ const EXPLORER_BASE = "https://explorer.chaossnail.com";
 // Official bridged wXCL token (Wrapped XCL, 18 decimals)
 const WXCL_ADDRESS = "0xe0Bc89DD2236a8705CDb4D625961c498b0802AF0";
 
+// Early "ProjectExcelsior" (XCL) test token made before the bridge. Not backed, not part of Project XCL.
+const OLD_TEST_XCL_ADDRESS = "0x2680065A29699B044497034c140b39fb331Db317";
+
 // "official" = the real wXCL; "lookalike" = another contract using an XCL-style symbol or name
 function tokenTrust(t: { address: string; symbol?: string; name?: string }): "official" | "lookalike" | "none" {
   if (t.address.toLowerCase() === WXCL_ADDRESS.toLowerCase()) return "official";
+  if (t.address.toLowerCase() === OLD_TEST_XCL_ADDRESS.toLowerCase()) return "lookalike";
   const sym = String(t.symbol || "").trim().toLowerCase();
   const name = String(t.name || "").trim().toLowerCase();
-  if (/^w?xcl$/.test(sym) || name.includes("wrapped xcl")) return "lookalike";
+  if (/^w?xcl\b/.test(sym) || name.includes("wrapped xcl")) return "lookalike";
   return "none";
 }
 
