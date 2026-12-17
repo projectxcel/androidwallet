@@ -54,8 +54,29 @@ if (_secp.etc) {
 
 // ---- constants matching your app ----
 const XCL_HRP = "xcl";
-const XCL_COIN_TYPE = 2;
+// SLIP-0044 coin type for XCL. Wallets created before this change used
+// Litecoin's coin type 2; imports check that path first so old phrases still restore.
+const XCL_COIN_TYPE = 9332;
 const XCL_PATH = `m/84'/${XCL_COIN_TYPE}'/0'/0/0`;
+const XCL_LEGACY_PATH = "m/84'/2'/0'/0/0";
+const XCL_ADDR_API = "https://explorer.projectxcl.com/ext/getaddress";
+
+// true = address has on-chain history, false = unused, null = lookup failed
+async function addressHasHistory(addr: string): Promise<boolean | null> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch(`${XCL_ADDR_API}/${encodeURIComponent(addr)}`, { signal: ctrl.signal });
+    if (!r.ok) return null;
+    const d: any = await r.json();
+    if (d?.error) return String(d.error).toLowerCase().includes("not found") ? false : null;
+    return Number(d?.received || 0) > 0 || (Array.isArray(d?.last_txs) && d.last_txs.length > 0);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
 const EVM_PATH = "m/44'/60'/0'/0/0";
 
 function hash160(bytes: Uint8Array) {
@@ -96,21 +117,21 @@ export default function WalletSetupScreen() {
     return m.split(" ").length === 12 && validateMnemonic(m, WORDLIST_EN);
   }, [mode, mnemonicInput]);
 
-  async function finishSetup(mnemonic: string, go = true) {
+  async function finishSetup(mnemonic: string, go = true, xclPath: string = XCL_PATH) {
     // Store single source of truth for both tabs
     await SecureStore.setItemAsync("xcl_mnemonic", mnemonic);
 
     // Derive and store XCL address
     const seed = mnemonicToSeedSync(mnemonic);
     const root = HDKey.fromMasterSeed(seed);
-    const childXcl = root.derive(XCL_PATH);
+    const childXcl = root.derive(xclPath);
     if (!childXcl.privateKey) throw new Error("Failed to derive XCL key");
 
     const pub = secp.getPublicKey(childXcl.privateKey, true);
     const xclAddr = pubkeyToXclBech32(pub);
 
     await SecureStore.setItemAsync("xcl_address", xclAddr);
-    await SecureStore.setItemAsync("xcl_path", XCL_PATH);
+    await SecureStore.setItemAsync("xcl_path", xclPath);
 
     // Optional: derive EVM address (ChaosSnail / EVM)
     const childEvm = root.derive(EVM_PATH);
@@ -133,8 +154,18 @@ export default function WalletSetupScreen() {
         return;
       }
 
+      // Phrases created before the switch to coin type 9332 hold funds at the legacy path.
+      // Use it if it has history, or if the lookup fails (never hide an existing balance).
+      const legacyChild = HDKey.fromMasterSeed(mnemonicToSeedSync(m)).derive(XCL_LEGACY_PATH);
+      let xclPath = XCL_PATH;
+      if (legacyChild.publicKey) {
+        const legacyAddr = pubkeyToXclBech32(legacyChild.publicKey);
+        const used = await addressHasHistory(legacyAddr);
+        if (used !== false) xclPath = XCL_LEGACY_PATH;
+      }
+
       await SecureStore.setItemAsync("xcl_backup_confirmed", "1"); // they already have the phrase
-      await finishSetup(m);
+      await finishSetup(m, true, xclPath);
     } catch (e: any) {
       Alert.alert("Import failed", e?.message || "Could not import wallet.");
     } finally {

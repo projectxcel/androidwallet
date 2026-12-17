@@ -75,8 +75,11 @@ const XCL_ADDR_API = `${XCL_EXPLORER_BASE}/ext/getaddress`;
 const XCL_HRP = "xcl";
 
 // BIP84 path: m/84'/coin_type'/account'/change/index
-const COIN_TYPE = 2;
+// SLIP-0044 coin type for XCL (registered as 9332). Wallets created earlier
+// used Litecoin's coin type 2 and keep it: the path is stored per wallet.
+const COIN_TYPE = 9332;
 const DEFAULT_PATH = `m/84'/${COIN_TYPE}'/0'/0/0`;
+const LEGACY_PATH = "m/84'/2'/0'/0/0";
 
 type Utxo = {
   txid: string;
@@ -598,6 +601,7 @@ export default function XclTab() {
 
       if (savedAddr) setAddress(savedAddr);
       if (savedPath) setPathUsed(savedPath);
+      else if (savedMnemonic) setPathUsed(LEGACY_PATH); // wallets from before xcl_path was stored
       setHasWallet(!!savedMnemonic);
 
       setBackedUp(!savedMnemonic || (await SecureStore.getItemAsync(BACKUP_FLAG)) === "1");
