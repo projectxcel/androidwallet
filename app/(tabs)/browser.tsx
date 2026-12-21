@@ -51,16 +51,69 @@ function describeTx(tx: any): { text: string; danger: boolean } {
   return { text: lines.join("\n"), danger };
 }
 
+/** personal_sign text as a person would read it (hex that decodes to text is shown as text). */
+function readableMessage(message: string): string {
+  if (/^0x([0-9a-fA-F]{2})*$/.test(message)) {
+    try {
+      const text = ethers.toUtf8String(message);
+      if (!/[\u0000-\u0008\u000e-\u001f]/.test(text)) return text;
+    } catch {}
+    return `${message}\n(${(message.length - 2) / 2} bytes of raw data)`;
+  }
+  return message;
+}
+
+const KEY_FIELDS = /^(spender|operator|to|recipient|owner|value|amount|wad|deadline|expiry|expiration|nonce|allowed|token)$/i;
+
+/** Typed data shown field by field: who it is for, then the important fields first, then everything else. */
+function describeTyped(typed: any): string {
+  const lines: string[] = [];
+  const d = typed?.domain || {};
+  lines.push(`Type: ${typed?.primaryType || "(unknown)"}`);
+  if (d.name) lines.push(`App: ${d.name}${d.version ? " v" + d.version : ""}`);
+  if (d.verifyingContract) lines.push(`Contract: ${d.verifyingContract}`);
+  const flat: [string, string][] = [];
+  const walk = (obj: any, prefix: string) => {
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const k of Object.keys(obj)) walk(obj[k], prefix ? `${prefix}.${k}` : k);
+    } else if (Array.isArray(obj)) {
+      obj.forEach((v, i) => walk(v, `${prefix}[${i}]`));
+    } else {
+      let v = String(obj);
+      if (/^(deadline|expiry|expiration)$/i.test(prefix.split(".").pop() || "") && /^\d{9,11}$/.test(v)) {
+        v += ` (${new Date(Number(v) * 1000).toUTCString()})`;
+      }
+      if (/^\d+$/.test(v) && BigInt(v) >= MAX_UINT / 2n) v += " (UNLIMITED)";
+      flat.push([prefix, v]);
+    }
+  };
+  walk(typed?.message, "");
+  const key = flat.filter(([k]) => KEY_FIELDS.test(k.split(".").pop() || ""));
+  const rest = flat.filter(([k]) => !KEY_FIELDS.test(k.split(".").pop() || ""));
+  if (key.length) lines.push("", "Key details:", ...key.map(([k, v]) => `• ${k}: ${v}`));
+  if (rest.length) lines.push("", "Other fields:", ...rest.map(([k, v]) => `• ${k}: ${v}`));
+  return lines.join("\n");
+}
+
 const DEFAULT_URL = "https://projectxcl.com";
+
+// Each app session gets a secret that only our injected provider (top frame only) knows.
+// Requests without it (for example from an embedded frame calling ReactNativeWebView directly)
+// are ignored, and every request carries the address of the page that sent it.
+const BRIDGE_SECRET = ethers.hexlify(ethers.randomBytes(16));
 
 const INJECTED_WEB3_PROVIDER = `
 (function() {
   if (window.ethereum) return;
+  if (window.top !== window) return; // never offer the wallet inside frames
+  const SECRET = ${JSON.stringify(BRIDGE_SECRET)};
 
   const pending = {};
   let nextId = 1;
 
   function sendToRN(payload) {
+    payload.secret = SECRET;
+    payload.origin = window.location.href;
     window.ReactNativeWebView.postMessage(JSON.stringify(payload));
   }
 
@@ -115,7 +168,8 @@ export default function BrowserTab() {
   const webRef = useRef<WebView>(null);
 
   const [url, setUrl] = useState(DEFAULT_URL);
-  const [currentUrl, setCurrentUrl] = useState(DEFAULT_URL);
+  const [, setCurrentUrl] = useState(DEFAULT_URL); // re-renders on navigation
+  const currentUrlRef = useRef(DEFAULT_URL);
 
   const [wallet, setWallet] = useState<ethers.Wallet | null>(null);
   const [addr, setAddr] = useState<string>("");
@@ -156,21 +210,26 @@ export default function BrowserTab() {
         `Allow this site to view your address?\n\n${domain}`,
         [
           { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-          { text: "Connect", onPress: () => resolve(true) },
+          { text: "Connect", onPress: () => resolve(stillOn(domain)) },
         ]
       );
     });
   }
 
-  async function confirmSign(domain: string, preview: string) {
-    const snippet = preview.length > 280 ? preview.slice(0, 280) + "…" : preview;
+  // Still on the same site? Checked after every prompt, before anything is signed or sent.
+  function stillOn(domain: string) {
+    return tryGetHost(currentUrlRef.current) === domain;
+  }
+
+  // The whole message is shown (Android scrolls long alerts); nothing is cut off.
+  async function confirmSign(domain: string, details: string) {
     return new Promise<boolean>((resolve) => {
       Alert.alert(
         "Sign request",
-        `Site:\n${domain}\n\nMessage:\n${snippet}`,
+        `Site:\n${domain}\n\n${details}`,
         [
           { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-          { text: "Sign", onPress: () => resolve(true) },
+          { text: "Sign", onPress: () => resolve(stillOn(domain)) },
         ]
       );
     });
@@ -185,21 +244,31 @@ export default function BrowserTab() {
         `Site:\n${domain}\n\n${pretty}`,
         [
           { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
-          { text: "Send", style: "destructive", onPress: () => resolve(true) },
+          { text: "Send", style: "destructive", onPress: () => resolve(stillOn(domain)) },
         ]
       );
     });
   }
 
-  async function handleRpcCall(msg: any) {
-    const { id, method, params } = msg || {};
-    const domain = tryGetHost(currentUrl);
-
+  async function handleRpcCall(msg: any, frameUrl: string) {
+    const { id, method, params, secret, origin } = msg || {};
     if (!id || !method) return;
+    // Only our provider in the top frame knows the secret: anything else is dropped unanswered.
+    if (secret !== BRIDGE_SECRET) return;
+
+    // The site is the page that SENT the request, not whatever the address bar shows. It must also be
+    // the page the WebView is on now, so a request sent during a navigation can't borrow the new
+    // page's connection or name (GHSA-2hqf-6rr5-2923).
+    const sender = typeof origin === "string" ? origin : "";
+    const domain = tryGetHost(sender);
+    if (domain === "(unknown)" || domain !== tryGetHost(frameUrl) || domain !== tryGetHost(currentUrlRef.current)) {
+      replyToWebView(id, null, "Request ignored: the page changed while it was being sent.");
+      return;
+    }
 
     // The wallet is only offered to secure (https) pages: on plain http anyone on
     // the network could inject requests into the page.
-    if (!currentUrl.startsWith("https://") && method !== "eth_chainId") {
+    if (!sender.startsWith("https://") && method !== "eth_chainId") {
       replyToWebView(id, null, "The wallet only works on secure (https) sites.");
       return;
     }
@@ -250,7 +319,7 @@ export default function BrowserTab() {
           const message = params?.[0];
           if (typeof message !== "string") throw new Error("Invalid personal_sign params");
 
-          const ok = await confirmSign(domain, message);
+          const ok = await confirmSign(domain, "Message:\n" + readableMessage(message));
           if (!ok) throw new Error("User rejected signing");
           if (!(await requireAuth(`Sign a message for ${domain}`))) throw new Error("User rejected signing");
 
@@ -271,7 +340,7 @@ export default function BrowserTab() {
           const isPermit = /permit/i.test(String(typed?.primaryType || ""));
           const preview = (isPermit
             ? "⚠️ PERMIT: this signature lets the site spend your tokens without another approval. Only sign if you fully trust this site.\n\n"
-            : "") + typedJson;
+            : "") + describeTyped(typed);
 
           const ok = await confirmSign(domain, preview);
           if (!ok) throw new Error("User rejected signing");
@@ -355,10 +424,14 @@ export default function BrowserTab() {
         ref={webRef}
         source={{ uri: url }}
         injectedJavaScriptBeforeContentLoaded={INJECTED_WEB3_PROVIDER}
-        onNavigationStateChange={(nav) => setCurrentUrl(nav?.url || url)}
+        injectedJavaScriptBeforeContentLoadedForMainFrameOnly={true}
+        onNavigationStateChange={(nav) => {
+          currentUrlRef.current = nav?.url || url;
+          setCurrentUrl(currentUrlRef.current);
+        }}
         onMessage={(e) => {
           try {
-            handleRpcCall(JSON.parse(e.nativeEvent.data));
+            handleRpcCall(JSON.parse(e.nativeEvent.data), e.nativeEvent.url);
           } catch {}
         }}
       />
