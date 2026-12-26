@@ -42,6 +42,13 @@ const WXCL_ADDRESS = "0xe0Bc89DD2236a8705CDb4D625961c498b0802AF0";
 // Early "ProjectExcelsior" (XCL) test token made before the bridge. Not backed, not part of Project XCL.
 const OLD_TEST_XCL_ADDRESS = "0x2680065A29699B044497034c140b39fb331Db317";
 
+// wXCL metadata is pinned in the app so it never depends on explorer data.
+const WXCL_META = { symbol: "wXCL", name: "Wrapped XCL", decimals: 18 } as const;
+
+function isWxcl(address: string) {
+  return address.toLowerCase() === WXCL_ADDRESS.toLowerCase();
+}
+
 // "official" = the real wXCL; "lookalike" = another contract using an XCL-style symbol or name
 function tokenTrust(t: { address: string; symbol?: string; name?: string }): "official" | "lookalike" | "none" {
   if (t.address.toLowerCase() === WXCL_ADDRESS.toLowerCase()) return "official";
@@ -401,12 +408,14 @@ export default function ChaosTab() {
 
     for (const t of tokens) {
       if (!t.address || !isHexAddress(t.address)) continue;
+      const pinned = isWxcl(t.address);
+      const symbol = pinned ? WXCL_META.symbol : t.symbol || "TOKEN";
       list.push({
         kind: "erc20",
-        label: `${t.symbol || "TOKEN"} (${shortAddr(t.address)})`,
+        label: `${symbol} (${shortAddr(t.address)})`,
         address: t.address,
-        decimals: typeof t.decimals === "number" ? t.decimals : 18,
-        symbol: t.symbol || "TOKEN",
+        decimals: pinned ? WXCL_META.decimals : typeof t.decimals === "number" ? t.decimals : 18,
+        symbol,
       });
     }
     return list;
@@ -653,8 +662,9 @@ export default function ChaosTab() {
         if (!isHexAddress(t.address)) continue;
         try {
           const c = new ethers.Contract(t.address, ERC20_ABI, provider);
-          const decimals = t.decimals ?? (await c.decimals());
-          const sym = t.symbol ?? (await c.symbol());
+          // Decimals and symbol come from the contract itself (pinned for wXCL), never the explorer.
+          const decimals = isWxcl(t.address) ? WXCL_META.decimals : Number(await c.decimals());
+          const sym = isWxcl(t.address) ? WXCL_META.symbol : String(await c.symbol());
           const b = await c.balanceOf(a);
           nextBals[t.address.toLowerCase()] = `${ethers.formatUnits(b, decimals)} ${sym}`;
         } catch {
@@ -753,7 +763,8 @@ export default function ChaosTab() {
       Network: "ChaosSnail",
       From: shortAddr(wallet?.address || ""),
       To: shortAddr(plan.to),
-      Asset: plan.tokenSymbol,
+      Asset: isWxcl(plan.tokenAddress) ? `${plan.tokenSymbol} (official wXCL)` : plan.tokenSymbol,
+      "Token contract": plan.tokenAddress,
       Amount: `${ethers.formatUnits(plan.amountUnits, plan.tokenDecimals)} ${plan.tokenSymbol}`,
       "Gas limit": plan.gasLimit.toString(),
       "Gas price": `${gasPriceGwei} gwei`,
@@ -815,8 +826,32 @@ export default function ChaosTab() {
       }
 
       // ERC-20
-      const amountUnits = ethers.parseUnits(amtStr, selected.decimals);
       const tokenForEst = new ethers.Contract(selected.address, ERC20_ABI, provider);
+
+      // Never trust explorer metadata for the amount: read decimals and symbol from the
+      // contract and refuse to send if they disagree with what the wallet is showing.
+      let chainDecimals: number;
+      let chainSymbol: string;
+      try {
+        const [d, sym] = await Promise.all([tokenForEst.decimals(), tokenForEst.symbol()]);
+        chainDecimals = Number(d);
+        chainSymbol = String(sym);
+      } catch {
+        return showToast("error", "Couldn't read this token's details from the chain. Try again.");
+      }
+      if (!Number.isInteger(chainDecimals) || chainDecimals < 0 || chainDecimals > 36) {
+        return showToast("error", "This token reports invalid decimals. Send blocked.");
+      }
+      const symbolKnown = selected.symbol !== "TOKEN"; // "TOKEN" = explorer gave no symbol
+      if (chainDecimals !== selected.decimals || (symbolKnown && chainSymbol !== selected.symbol)) {
+        return showToast(
+          "error",
+          `Token details don't match the chain (shown: ${selected.symbol}, ${selected.decimals} decimals; ` +
+            `contract: ${chainSymbol}, ${chainDecimals} decimals). Send blocked.`
+        );
+      }
+
+      const amountUnits = ethers.parseUnits(amtStr, chainDecimals);
 
       const gas = await tokenForEst.transfer.estimateGas(to, amountUnits, { from: wallet.address });
       const feeWei = gas * gasPrice;
@@ -830,8 +865,8 @@ export default function ChaosTab() {
       const plan: ChaosSendPlan = {
         kind: "erc20",
         tokenAddress: selected.address,
-        tokenSymbol: selected.symbol,
-        tokenDecimals: selected.decimals,
+        tokenSymbol: chainSymbol,
+        tokenDecimals: chainDecimals,
         to,
         amountUnits,
         gasLimit: gas,
